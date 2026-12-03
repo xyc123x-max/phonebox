@@ -487,6 +487,14 @@ body.night #navCard, body.night #navChip { display: none; }
 .m-swap .sw-pc { background: rgb(var(--ambient)); color: #000; opacity: 1; }
 .m-swap.phone .sw-pc { background: none; color: inherit; opacity: .55; }
 .m-swap.phone .sw-ph { background: rgb(var(--ambient)); color: #000; opacity: 1; }
+/* the heart: gray while the song is not on the list, the accent red once it is (the agent keeps the list, see basic.js) */
+.m-like { position: absolute; top: clamp(6px, 3cqh, 12px); inset-inline-end: clamp(8px, 2.5cqw, 14px); z-index: 1; display: grid; place-items: center; width: clamp(30px, 8cqh, 40px); height: clamp(30px, 8cqh, 40px); padding: 0; border: 0; background: none; color: var(--muted); opacity: .55; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color .16s, opacity .16s, transform .12s; }
+.m-like[hidden] { display: none; }
+.m-like svg { width: 68%; height: 68%; fill: currentColor; }
+.m-like:active { transform: scale(.86); }
+.m-like.on { color: #ff3b5c; opacity: 1; }
+.m-like.on svg { filter: drop-shadow(0 0 5px rgba(255, 59, 92, .45)); }
+.m-swap:not([hidden]) ~ .m-like { inset-inline-end: calc(clamp(8px, 2.5cqw, 14px) + 3.2em); } /* clear of the two-sided switch */
 .m-source-icon { display: inline-flex; flex: 0 0 auto; }
 .m-source-icon:empty { display: none; }
 .m-source-icon svg { width: 1.25em; height: 1.25em; display: block; }

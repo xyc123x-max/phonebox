@@ -3,7 +3,7 @@ using Windows.Media.Control;
 namespace PhoneBox.Agent;
 
 /// <summary>Watches and controls the current Windows media session (Spotify, browsers, ...).</summary>
-public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
+public sealed class MediaMonitor(ILogger<MediaMonitor> log, MediaFavorites favorites) : BackgroundService
 {
     private GlobalSystemMediaTransportControlsSessionManager? _mgr;
     private volatile MediaSnapshot? _snap;
@@ -13,7 +13,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
     private long _revision;
 
     public AlbumArt? Art => _art.Current;
-    public MediaSnapshot? Snapshot() => _snap;
+    public MediaSnapshot? Snapshot() => _snap is { } s ? s with { Liked = favorites.IsLiked(s.App, s.Title, s.Artist) } : null;
     /// <summary>The same as Snapshot here: Windows hears about changes, it does not poll (see Unix/MediaMonitor).</summary>
     public MediaSnapshot? Peek() => _snap;
 
@@ -123,6 +123,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
 
     public async Task<bool> Control(string action, long? ms)
     {
+        if (action is "like") return ToggleLike(); // the heart is PhoneBox’s own: no session or media key is involved
         var s = _mgr?.GetCurrentSession();
         if (s is null)
         {
@@ -140,6 +141,14 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
         };
         try { await Poll(); } catch { }
         return ok;
+    }
+
+    /// <summary>Flips the heart of the song that plays; the panel reads the new state from the next snapshot.</summary>
+    public bool ToggleLike()
+    {
+        if (_snap is not { } s || string.IsNullOrWhiteSpace(s.Title)) return false;
+        favorites.Toggle(s.App, s.Title, s.Artist, s.Album);
+        return true;
     }
 
     public async Task<bool> PauseAsync()

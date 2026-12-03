@@ -14,6 +14,9 @@ public sealed record MediaSnapshot(string App, string Title, string Artist, stri
     /// sample that waited for the next 1 s tick (and one a second old when the monitor read it) is not shown late.
     /// </summary>
     public long AgeMs => SampledAt == 0 ? 0 : Math.Max(0, (long)(System.Diagnostics.Stopwatch.GetElapsedTime(SampledAt).TotalMilliseconds));
+
+    /// <summary>Hearted on the phone: filled in from <see cref="MediaFavorites"/> when the snapshot is handed out.</summary>
+    public bool Liked { get; init; }
 }
 
 public static class MediaTimeline

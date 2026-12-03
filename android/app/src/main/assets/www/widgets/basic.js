@@ -167,11 +167,33 @@ W.media = {
       'Internet Radio': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 6.8 18.5 2a1 1 0 0 1 .7 1.9L10.8 7H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2.2zm1.8 5.2a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm6 1.5v1.8h4v-1.8h-4zm0 3.2v1.8h4v-1.8h-4z" fill="#38bdf8"/></svg>',
     };
     let artId = -1, volTimer = 0, volumeRelease = 0;
+    const like = q('.m-like');
+    // The heart: no media session (and no QQ Music, Spotify, ...) offers a like command, so the agent keeps the list
+    // itself and the card only shows whether this song is on it. Radio streams and the phone's own song have none.
+    const likeHidden = (m) => !m || !!m.phone || m.app === 'Internet Radio' || !m.title;
+    const paintLike = (m) => {
+      const on = !likeHidden(m) && !!m.liked;
+      like.hidden = likeHidden(m);
+      like.classList.toggle('on', on);
+      like.setAttribute('aria-pressed', String(on));
+    };
+    const toggleLike = async () => {
+      const m = media;
+      if (likeHidden(m)) return;
+      m.liked = !m.liked; paintLike(m); // optimistic: the agent's state answers with the stored truth
+      try {
+        const res = await api('/media/like', 'POST');
+        if (res && typeof res === 'object' && 'media' in res) setMediaState(res.media);
+        invalidateDeckState();
+        emit('tick');
+      } catch (_) { m.liked = !m.liked; paintLike(m); }
+    };
     img.addEventListener('load', () => { img.classList.add('on'); setArtColor(averageColor(img)); });
     img.addEventListener('error', () => img.classList.remove('on'));
     box.querySelectorAll('[data-media]').forEach((btn) => btn.addEventListener('click', async () => {
       haptic();
       const action = btn.dataset.media;
+      if (action === 'like') { await toggleLike(); return; } // its own request: no play/pause guesswork
       if (action === 'playpause' && media) {
         media.posMs = mediaPosMs(media);
         media.playing = !media.playing; // optimistic update
@@ -333,6 +355,7 @@ W.media = {
         box.classList.toggle('phone-song', !!m?.phone); // its own song needs no computer: the offline message stays off it
         q('.m-swap').hidden = !swapOn; // while the phone has a song, also when the computer shows nothing
         q('.m-swap').classList.toggle('phone', swapPhone);
+      paintLike(m);
         if (!m) {
           endScrub(false);
           box.classList.remove('playing');
