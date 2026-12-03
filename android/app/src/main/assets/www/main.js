@@ -1224,6 +1224,7 @@ export const Q_STYLE = {
   codex: { color: '#e5e7eb', light: '#161616', logo: '◎' },
   cursor: { color: '#67e8f9', light: '#176473', logo: '◆' },
   grok: { color: '#f8fafc', light: '#333333', logo: '✶' },
+  opencodego: { color: '#a78bfa', light: '#4c2a86', logo: '◈' },
 };
 
 export function fmtReset(ts) {

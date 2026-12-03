@@ -189,6 +189,13 @@ public sealed class AgentConfig
     public bool ShowGrokQuota() => ShowProviderQuota("grok");
 
     /// <summary>
+    /// True when an enabled page (including enabled Smart Stack children) shows OpenCode Go quotas: a Quotas or
+    /// CodexBar widget, or a Clock with its status line, whose providers include OpenCode Go, or a Quota ring set to
+    /// it.
+    /// </summary>
+    public bool ShowOpenCodeGoQuota() => ShowProviderQuota("opencodego");
+
+    /// <summary>
     /// True when an enabled page (including enabled Smart Stack children) shows Antigravity quotas: a Quotas or
     /// CodexBar widget, or a Clock with its status line, whose providers include Antigravity, or a Quota ring set to
     /// Antigravity.
@@ -1119,7 +1126,7 @@ public sealed partial class ConfigStore(string path)
         c.Weather.Model = WeatherModelJsonConverter.Normalize(c.Weather.Model);
         c.CodexBar ??= new();
         // The same ids as the checkboxes in settings.html (cb_claude, cb_codex, cb_antigravity, cb_grok).
-        c.CodexBar.Providers = (c.CodexBar.Providers ?? []).Where(p => p is "claude" or "codex" or "antigravity" or "grok").Distinct().ToArray();
+        c.CodexBar.Providers = (c.CodexBar.Providers ?? []).Where(p => p is "claude" or "codex" or "antigravity" or "grok" or "opencodego").Distinct().ToArray();
         c.CodexBar.PageSize = Math.Clamp(c.CodexBar.PageSize, 0, 6);
         c.CodexBar.RotateInterval = Math.Clamp(c.CodexBar.RotateInterval, 2, 300);
         c.Night ??= new();
@@ -1745,7 +1752,7 @@ internal sealed class TorchMinJsonConverter : JsonConverter<int>
 
 public sealed class CodexBarConfig
 {
-    public string[] Providers { get; set; } = ["claude", "codex", "antigravity", "grok"];
+    public string[] Providers { get; set; } = ["claude", "codex", "antigravity", "grok", "opencodego"];
     public bool Rotate { get; set; } = true;
     public int PageSize { get; set; } = 2;
     public int RotateInterval { get; set; } = 8;
