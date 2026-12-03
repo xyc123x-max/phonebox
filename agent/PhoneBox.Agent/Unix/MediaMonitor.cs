@@ -9,7 +9,7 @@ namespace PhoneBox.Agent;
 /// Now playing on Linux (MPRIS through playerctl) and macOS (system media through nowplaying-cli, with
 /// Spotify and Music AppleScript fallback). Same API as the Windows MediaMonitor.
 /// </summary>
-public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
+public sealed class MediaMonitor(ILogger<MediaMonitor> log, MediaFavorites favorites) : BackgroundService
 {
     private const int MaxArtBytes = 5 * 1024 * 1024;
     private static readonly TimeSpan ArtDeadline = TimeSpan.FromSeconds(5);
@@ -64,14 +64,22 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
     /// so a panel on screen does not keep the reader at ActivePoll by itself. A widget that shows the media asks
     /// through Snapshot (GET /api/media) while it is on screen (#523).
     /// </summary>
-    public MediaSnapshot? Peek() => _snap;
+    public MediaSnapshot? Peek() => Hearted(_snap);
 
     public MediaSnapshot? Snapshot()
     {
         var now = Environment.TickCount64;
         if (IsIdle(Interlocked.Exchange(ref _lastRequest, now), now)) Wake();
-        return _snap;
+        return Hearted(_snap);
     }
+
+    /// <summary>Flips the heart of the song that plays; the panel reads the new state from the next snapshot.</summary>
+    public bool ToggleLike() =>
+        _snap is { } s && !string.IsNullOrWhiteSpace(s.Title) && favorites.Toggle(s.App, s.Title, s.Artist, s.Album);
+
+    /// <summary>Whether this song is on the agent's own heart list (no player offers a like command).</summary>
+    private MediaSnapshot? Hearted(MediaSnapshot? snap) =>
+        snap is { } s ? s with { Liked = favorites.IsLiked(s.App, s.Title, s.Artist) } : null;
 
     internal static bool IsIdle(long lastRequest, long now) => now - lastRequest >= WantedForMs;
     internal static bool IsStale(long lastReading, long now) => now - lastReading > FreshForMs;
@@ -629,6 +637,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
 
     public async Task<bool> Control(string action, long? ms)
     {
+        if (action is "like") return ToggleLike(); // the heart is PhoneBox's own: no player is involved
         await RefreshIfIdle(); // which player to ask comes from the last reading
         bool ok;
         if (OperatingSystem.IsMacOS())

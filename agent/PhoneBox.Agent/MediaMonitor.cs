@@ -15,7 +15,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log, MediaFavorites favor
     public AlbumArt? Art => _art.Current;
     public MediaSnapshot? Snapshot() => _snap is { } s ? s with { Liked = favorites.IsLiked(s.App, s.Title, s.Artist) } : null;
     /// <summary>The same as Snapshot here: Windows hears about changes, it does not poll (see Unix/MediaMonitor).</summary>
-    public MediaSnapshot? Peek() => _snap;
+    public MediaSnapshot? Peek() => Snapshot();
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
