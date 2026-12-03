@@ -1814,21 +1814,27 @@ function uprightSpot(page, ww, hh, minW, minH, at = (o) => gridLib.uprightPlace(
   const cols = EDITOR_SCREENS.upright.cols, rows = EDITOR_SCREENS.upright.rows, size = gridLib.portraitSize({ w: ww, h: hh }, cols);
   return freeSpot(page, size.w, size.h, minW, minH, cols, rows, at);
 }
-/** Add to landscape, then to a custom upright layout if it has room. Automatic upright packs it itself. */
+/** The first free place on a landscape screen, the rows a phone can show before the tablet's extra ones. */
+function landscapeSpot(page, ww, hh, minW, minH) {
+  const at = gridLib.landscapePlace, cols = catalog.cols || 12;
+  return freeSpot(page, ww, hh, minW, minH, cols, catalog.rows || 6, at)
+    || (tabletRowsOn() ? freeSpot(page, ww, hh, minW, minH, cols, catalog.maxRows || 18, at) : null);
+}
+/**
+ * Where a new widget goes. Upright, the screen shows the page's own layout when it has one, and the phone shows that
+ * layout when it is held upright: the widget is placed there first, shrinking to its minimum, and gets landscape
+ * coordinates after — or none when a landscape screen has no room, so it is never added in a place the screen being
+ * edited cannot show. Without a layout of its own the panel packs the landscape grid, so that grid decides.
+ */
 function newWidgetSpot(page, ww, hh, minW, minH) {
-  let spot;
-  if (!uprightOn()) spot = freeSpot(page, ww, hh, minW, minH);
-  else {
-    const landscape = gridLib.landscapePlace, cols = catalog.cols || 12;
-    // Prefer the landscape rows a phone can show before trying extra tablet rows.
-    spot = freeSpot(page, ww, hh, minW, minH, cols, catalog.rows || 6, landscape)
-      || (tabletRowsOn() ? freeSpot(page, ww, hh, minW, minH, cols, catalog.maxRows || 18, landscape) : null);
-  }
-  if (spot && ownUpright(page)) {
-    const upright = uprightSpot(page, ww, hh, minW, minH);
-    if (upright) spot.upright = upright;
-  }
-  return spot;
+  if (!uprightOn()) return freeSpot(page, ww, hh, minW, minH);
+  if (!ownUpright(page)) return landscapeSpot(page, ww, hh, minW, minH);
+  const upright = uprightSpot(page, ww, hh, minW, minH);
+  if (!upright) return null;
+  const spot = landscapeSpot(page, ww, hh, minW, minH);
+  if (spot) { spot.upright = upright; return spot; }
+  // A landscape screen has no room for it: the widget lives on the upright layout only, as "left off landscape".
+  return { x: 0, y: 0, w: Math.min(ww, catalog.cols || 12), h: Math.min(hh, catalog.rows || 6), landscapeHidden: true, upright };
 }
 
 // Widgets that arrive through Apply JSON or an imported page file can lack a grid position. Without one a drag
@@ -2186,7 +2192,7 @@ function renderCanvas(plan = null) {
       const spot = upright
         ? uprightSpot(p, w.w, w.h, d.minW, d.minH, start ? (o) => start.get(o) || null : undefined)
         : freeSpot(p, w.w, w.h, d.minW, d.minH);
-      if (!spot) { toast(t('s.js.noFreeSpace'), true); return; }
+      if (!spot) { toast(t('s.js.noFreeSpace') + ` (${d.minW}×${d.minH})`, true); return; }
       if (start) applyUpright(p, start);
       if (upright) w.upright = spot;
       else { Object.assign(w, spot); delete w.landscapeHidden; }
@@ -2332,7 +2338,7 @@ function renderInspector() {
           if (!spot) { toast(t('s.js.noFreeSpaceCopy'), true); return; }
           const copy = { ...JSON.parse(JSON.stringify(w)), id: '', ...spot };
           if (!spot.upright) delete copy.upright;
-          delete copy.landscapeHidden;
+          if (!spot.landscapeHidden) delete copy.landscapeHidden;
           p.widgets.push(copy); tidyUpright(p); selWidget = p.widgets.length - 1; changed(); renderCanvas(); renderInspector();
         } }, t('s.js.dup')),
         h('button', { class: 'btn sm danger', onclick: () => {
