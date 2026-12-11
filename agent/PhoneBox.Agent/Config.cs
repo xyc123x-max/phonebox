@@ -74,6 +74,12 @@ public sealed class AgentConfig
     public OpenCodeConfig OpenCode { get; set; } = new();
     public List<PageConfig> Pages { get; set; } = [];
     public List<Shortcut> Shortcuts { get; set; } = [];
+    /// <summary>
+    /// Keys the computer presses whenever the phone's heart is tapped. A player whose own "like" is a system-wide
+    /// hotkey — QQ Music's ctrl+alt+num1 — gets the song into its liked list that way, which no media session can
+    /// ask for; empty keeps the heart to PhoneBox's own list (see <see cref="MediaFavorites"/>).
+    /// </summary>
+    public string? FavoriteKeys { get; set; }
     public List<RuleConfig> Rules { get; set; } = [];
     public ChargeConfig Charge { get; set; } = new();
     /// <summary>Per-phone settings when several phones use this agent: name, pages, home page, and screen-protection overrides.</summary>
@@ -235,6 +241,13 @@ public sealed class AgentConfig
     /// widget, or a Clock with its status line, whose providers include Grok, or a Quota ring set to Grok.
     /// </summary>
     public bool ShowGrokQuota() => ShowProviderQuota("grok");
+
+    /// <summary>
+    /// True when an enabled page (including enabled Smart Stack children) shows OpenCode Go quotas: a Quotas or
+    /// CodexBar widget, or a Clock with its status line, whose providers include OpenCode Go, or a Quota ring set to
+    /// it.
+    /// </summary>
+    public bool ShowOpenCodeGoQuota() => ShowProviderQuota("opencodego");
 
     /// <summary>
     /// True when an enabled page (including enabled Smart Stack children) shows Antigravity quotas: a Quotas or
@@ -1368,8 +1381,8 @@ public sealed partial class ConfigStore(string path)
         c.Weather.Model = WeatherModelJsonConverter.Normalize(c.Weather.Model);
         c.CodexBar ??= new();
         // The same ids as the checkboxes in settings.html (cb_claude, cb_codex, cb_antigravity, cb_grok, cb_ollama, cb_vibe,
-        // cb_opencode). OpenCode's quota comes from CodexBar (codexbar usage --provider opencode) (#1295).
-        c.CodexBar.Providers = (c.CodexBar.Providers ?? []).Where(p => p is "claude" or "codex" or "antigravity" or "grok" or "ollama" or "vibe" or "opencode").Distinct().ToArray();
+        // cb_opencode, cb_opencodego). OpenCode's quota comes from CodexBar (codexbar usage --provider opencode) (#1295).
+        c.CodexBar.Providers = (c.CodexBar.Providers ?? []).Where(p => p is "claude" or "codex" or "antigravity" or "grok" or "ollama" or "vibe" or "opencode" or "opencodego").Distinct().ToArray();
         c.CodexBar.PageSize = Math.Clamp(c.CodexBar.PageSize, 0, 6);
         c.CodexBar.RotateInterval = Math.Clamp(c.CodexBar.RotateInterval, 2, 300);
         c.Night ??= new();
@@ -2113,7 +2126,7 @@ internal sealed class AlwaysCountdownSecJsonConverter : JsonConverter<int>
 public sealed class CodexBarConfig
 {
     // Ollama is left out: it needs an API key and asks an online service, so it is ticked by hand.
-    public string[] Providers { get; set; } = ["claude", "codex", "antigravity", "grok", "vibe"];
+    public string[] Providers { get; set; } = ["claude", "codex", "antigravity", "grok", "vibe", "opencodego"];
     public bool Rotate { get; set; } = true;
     public int PageSize { get; set; } = 2;
     public int RotateInterval { get; set; } = 8;

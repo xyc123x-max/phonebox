@@ -3,7 +3,7 @@ using Windows.Media.Control;
 namespace PhoneBox.Agent;
 
 /// <summary>Watches and controls the current Windows media session (Spotify, browsers, ...).</summary>
-public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
+public sealed class MediaMonitor(ILogger<MediaMonitor> log, MediaFavorites? favorites = null, ConfigStore? cfgStore = null) : BackgroundService
 {
     private GlobalSystemMediaTransportControlsSessionManager? _mgr;
     private volatile MediaSnapshot? _snap;
@@ -17,9 +17,9 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
     private volatile string? _selected;
 
     public AlbumArt? Art => _art.Current;
-    public MediaSnapshot? Snapshot() => _snap;
+    public MediaSnapshot? Snapshot() => _snap is { } s && favorites is { } list ? s with { Liked = list.IsLiked(s.App, s.Title, s.Artist) } : _snap;
     /// <summary>The same as Snapshot here: Windows hears about changes, it does not poll (see Unix/MediaMonitor).</summary>
-    public MediaSnapshot? Peek() => _snap;
+    public MediaSnapshot? Peek() => Snapshot();
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -179,6 +179,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
 
     public async Task<bool> Control(string action, long? ms)
     {
+        if (action is "like") return ToggleLike(); // the heart is PhoneBox’s own: no session or media key is involved
         var s = _control;
         if (s is null)
         {
@@ -196,6 +197,27 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
         };
         try { await Poll(); } catch { }
         return ok;
+    }
+
+    /// <summary>Flips the heart of the song that plays; the panel reads the new state from the next snapshot.</summary>
+    public bool ToggleLike()
+    {
+        if (favorites is null || _snap is not { } s || string.IsNullOrWhiteSpace(s.Title)) return false;
+        favorites.Toggle(s.App, s.Title, s.Artist, s.Album);
+        PressFavoriteKeys();
+        return true;
+    }
+
+    /// <summary>
+    /// A player whose "like" is a system-wide hotkey — QQ Music's ctrl+alt+num1 — never tells a media session about
+    /// it, so the heart presses the keys set in Settings › Now playing heart too; empty keeps PhoneBox's list alone.
+    /// The agent's own list still answers the next snapshot, so the heart never waits for the player.
+    /// </summary>
+    private void PressFavoriteKeys()
+    {
+        if (cfgStore?.Get().FavoriteKeys is not { Length: > 0 } spec) return;
+        try { KeySender.SendKeys(spec); }
+        catch (Exception ex) { log.LogWarning(ex, "could not press the favorite keys \"{Spec}\"", spec); }
     }
 
     public async Task<bool> PauseAsync()

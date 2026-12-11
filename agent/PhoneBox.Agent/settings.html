@@ -712,6 +712,13 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
       </div>
 
       <div class="card" data-area="data">
+        <h3 data-i18n="s.heart.title">Now playing heart</h3>
+        <div class="field"><label data-i18n="s.heart.keys">Combo pressed on the computer when the phone's heart is tapped (empty = PhoneBox's own list only)</label>
+          <input type="text" data-bind="favoriteKeys" placeholder="ctrl+alt+num1" spellcheck="false" autocomplete="off"></div>
+        <span class="hint" data-i18n="s.heart.hint">QQ Music's "like" is a system-wide hotkey, so ctrl+alt+num1 also puts the song into its own liked list; the heart itself stays PhoneBox's list.</span>
+      </div>
+
+      <div class="card" data-area="data">
         <h3 data-i18n="s.stocks.title">Stock watchlist</h3>
         <div class="field"><label for="stockSymbols" data-i18n="s.stocks.symbols">Symbols (one per line, up to 20)</label>
           <textarea id="stockSymbols" data-bind="stocks" data-type="stock-symbols" rows="3" spellcheck="false" placeholder="sh000001&#10;hk00700&#10;usaapl"></textarea>
@@ -1283,11 +1290,13 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
             <label class="check"><input type="checkbox" id="cb_codex"> Codex</label>
             <label class="check"><input type="checkbox" id="cb_antigravity"> Antigravity</label>
             <label class="check"><input type="checkbox" id="cb_grok"> Grok</label>
+            <label class="check"><input type="checkbox" id="cb_opencodego"> OpenCode Go</label>
             <label class="check"><input type="checkbox" id="cb_ollama"> Ollama</label>
             <label class="check"><input type="checkbox" id="cb_vibe" checked> Mistral Vibe</label>
             <label class="check"><input type="checkbox" id="cb_opencode"> OpenCode</label>
           </div>
           <span class="hint" data-i18n="s.quotas.sharedHint">Clock, AI quotas and CodexBar widgets follow this list unless a widget has its own Providers list. The Quota ring picker offers only these (plus Cursor), and a ring keeps the provider it already shows.</span>
+          <span class="hint">OpenCode Go reads the OpenCode CLI sign-in on this computer (~/.local/share/opencode/auth.json) and asks opencode.ai only while an enabled page shows its quotas.</span>
           <span class="hint" data-i18n="s.quotas.grokHint">Grok uses the Grok CLI sign-in on this computer (grok login). PhoneBox reads that token without refreshing it, and asks Grok only while an enabled page shows Grok quotas.</span>
           <span class="hint" data-i18n="s.quotas.vibeHint">Mistral Vibe uses the Vibe CLI sign-in on this computer (vibe --setup or MISTRAL_API_KEY). PhoneBox reads that key without refreshing it, and asks api.mistral.ai only while an enabled page shows Vibe quotas.</span>
           <span class="hint" data-i18n="s.quotas.ollamaHint">Ollama (off by default) needs an API key: create one at ollama.com/settings/keys and paste it below, or set the OLLAMA_API_KEY environment variable. The key is write-only: this page never shows it again. PhoneBox asks ollama.com only while an enabled page shows Ollama quotas, and never sends the key to the phone or the log.</span>
@@ -1886,7 +1895,7 @@ function deckCols() {
 const FOLLOWS_SHARED = new Set(['clock', 'quotas', 'codexbar']);
 // The providers ticked when nothing is saved yet. Ollama and OpenCode are known but not among them: Ollama needs an API key,
 // and OpenCode needs an active session, so they are off until someone ticks them (Config.cs keeps the same default).
-const DEFAULT_PROVIDERS = ['claude', 'codex', 'antigravity', 'grok', 'vibe'];
+const DEFAULT_PROVIDERS = ['claude', 'codex', 'antigravity', 'grok', 'vibe', 'opencodego'];
 const ALL_PROVIDERS = [...DEFAULT_PROVIDERS, 'ollama', 'opencode'];
 const sharedProviders = () => Array.isArray(cfg.codexBar?.providers) ? cfg.codexBar.providers : DEFAULT_PROVIDERS;
 const followsShared = (w) => FOLLOWS_SHARED.has(w.type) && !Array.isArray(w.options?.providers);
@@ -2037,21 +2046,27 @@ function uprightSpot(page, ww, hh, minW, minH, at = (o) => gridLib.uprightPlace(
   const cols = EDITOR_SCREENS.upright.cols, rows = EDITOR_SCREENS.upright.rows, size = gridLib.portraitSize({ w: ww, h: hh }, cols);
   return freeSpot(page, size.w, size.h, minW, minH, cols, rows, at);
 }
-/** Add to landscape, then to a custom upright layout if it has room. Automatic upright packs it itself. */
+/** The first free place on a landscape screen, the rows a phone can show before the tablet's extra ones. */
+function landscapeSpot(page, ww, hh, minW, minH) {
+  const at = gridLib.landscapePlace, cols = catalog.cols || 12;
+  return freeSpot(page, ww, hh, minW, minH, cols, catalog.rows || 6, at)
+    || (tabletRowsOn() ? freeSpot(page, ww, hh, minW, minH, cols, catalog.maxRows || 18, at) : null);
+}
+/**
+ * Where a new widget goes. Upright, the screen shows the page's own layout when it has one, and the phone shows that
+ * layout when it is held upright: the widget is placed there first, shrinking to its minimum, and gets landscape
+ * coordinates after — or none when a landscape screen has no room, so it is never added in a place the screen being
+ * edited cannot show. Without a layout of its own the panel packs the landscape grid, so that grid decides.
+ */
 function newWidgetSpot(page, ww, hh, minW, minH) {
-  let spot;
-  if (!uprightOn()) spot = freeSpot(page, ww, hh, minW, minH);
-  else {
-    const landscape = gridLib.landscapePlace, cols = catalog.cols || 12;
-    // Prefer the landscape rows a phone can show before trying extra tablet rows.
-    spot = freeSpot(page, ww, hh, minW, minH, cols, catalog.rows || 6, landscape)
-      || (tabletRowsOn() ? freeSpot(page, ww, hh, minW, minH, cols, catalog.maxRows || 18, landscape) : null);
-  }
-  if (spot && ownUpright(page)) {
-    const upright = uprightSpot(page, ww, hh, minW, minH);
-    if (upright) spot.upright = upright;
-  }
-  return spot;
+  if (!uprightOn()) return freeSpot(page, ww, hh, minW, minH);
+  if (!ownUpright(page)) return landscapeSpot(page, ww, hh, minW, minH);
+  const upright = uprightSpot(page, ww, hh, minW, minH);
+  if (!upright) return null;
+  const spot = landscapeSpot(page, ww, hh, minW, minH);
+  if (spot) { spot.upright = upright; return spot; }
+  // A landscape screen has no room for it: the widget lives on the upright layout only, as "left off landscape".
+  return { x: 0, y: 0, w: Math.min(ww, catalog.cols || 12), h: Math.min(hh, catalog.rows || 6), landscapeHidden: true, upright };
 }
 
 // Widgets that arrive through Apply JSON or an imported page file can lack a grid position. Without one a drag
@@ -2431,7 +2446,7 @@ function renderCanvas(plan = null) {
       const spot = upright
         ? uprightSpot(p, w.w, w.h, d.minW, d.minH, start ? (o) => start.get(o) || null : undefined)
         : freeSpot(p, w.w, w.h, d.minW, d.minH);
-      if (!spot) { toast(t('s.js.noFreeSpace'), true); return; }
+      if (!spot) { toast(t('s.js.noFreeSpace') + ` (${d.minW}×${d.minH})`, true); return; }
       if (start) applyUpright(p, start);
       if (upright) w.upright = spot;
       else { Object.assign(w, spot); delete w.landscapeHidden; }
@@ -2577,7 +2592,7 @@ function renderInspector() {
           if (!spot) { toast(t('s.js.noFreeSpaceCopy'), true); return; }
           const copy = { ...JSON.parse(JSON.stringify(w)), id: '', ...spot };
           if (!spot.upright) delete copy.upright;
-          delete copy.landscapeHidden;
+          if (!spot.landscapeHidden) delete copy.landscapeHidden;
           p.widgets.push(copy); tidyUpright(p); selWidget = p.widgets.length - 1; changed(); renderCanvas(); renderInspector();
         } }, t('s.js.dup')),
         h('button', { class: 'btn sm danger', onclick: () => {

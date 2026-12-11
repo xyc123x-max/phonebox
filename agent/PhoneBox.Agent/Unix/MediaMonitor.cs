@@ -12,6 +12,10 @@ namespace PhoneBox.Agent;
 public sealed class MediaMonitor : BackgroundService
 {
     private readonly ILogger<MediaMonitor> log;
+    /// <summary>The songs hearted on the phone; null in tests that build the monitor for its readings only.</summary>
+    private readonly MediaFavorites? favorites;
+    /// <summary>Where Settings › Now playing heart keeps the combo the heart presses; null like favorites.</summary>
+    private readonly ConfigStore? cfgStore;
     private readonly MacMediaStream _macMedia;
     private const int MaxArtBytes = 5 * 1024 * 1024;
     private static readonly TimeSpan ArtDeadline = TimeSpan.FromSeconds(5);
@@ -66,11 +70,13 @@ public sealed class MediaMonitor : BackgroundService
     internal const long FreshForMs = 2_000;
     private readonly SemaphoreSlim _wake = new(0, 1);
 
-    public MediaMonitor(ILogger<MediaMonitor> log) : this(log, null) { }
+    public MediaMonitor(ILogger<MediaMonitor> log, MediaFavorites? favorites = null, ConfigStore? cfgStore = null) : this(log, null, favorites, cfgStore) { }
 
-    internal MediaMonitor(ILogger<MediaMonitor> log, MacMediaStream? macMedia)
+    internal MediaMonitor(ILogger<MediaMonitor> log, MacMediaStream? macMedia, MediaFavorites? favorites = null, ConfigStore? cfgStore = null)
     {
         this.log = log;
+        this.favorites = favorites;
+        this.cfgStore = cfgStore;
         _macMedia = macMedia ?? new MacMediaStream(log);
         _macMedia.Updated += Wake;
     }
@@ -82,14 +88,35 @@ public sealed class MediaMonitor : BackgroundService
     /// so a panel on screen does not keep the reader at ActivePoll by itself. A widget that shows the media asks
     /// through Snapshot (GET /api/media) while it is on screen (#523).
     /// </summary>
-    public MediaSnapshot? Peek() => _snap;
+    public MediaSnapshot? Peek() => Hearted(_snap);
 
     public MediaSnapshot? Snapshot()
     {
         var now = Environment.TickCount64;
         if (IsIdle(Interlocked.Exchange(ref _lastRequest, now), now)) Wake();
-        return _snap;
+        return Hearted(_snap);
     }
+
+    /// <summary>Flips the heart of the song that plays; the panel reads the new state from the next snapshot.</summary>
+    public bool ToggleLike()
+    {
+        if (favorites is null || _snap is not { } s || string.IsNullOrWhiteSpace(s.Title)) return false;
+        if (!favorites.Toggle(s.App, s.Title, s.Artist, s.Album)) return false;
+        // a player whose "like" is a hotkey (QQ Music's ctrl+alt+num1) is told too, like the Windows monitor
+        PressFavoriteKeys();
+        return true;
+    }
+
+    private void PressFavoriteKeys()
+    {
+        if (cfgStore?.Get().FavoriteKeys is not { Length: > 0 } spec) return;
+        try { KeySender.SendKeys(spec); }
+        catch (Exception ex) { log.LogWarning(ex, "could not press the favorite keys \"{Spec}\"", spec); }
+    }
+
+    /// <summary>Whether this song is on the agent's own heart list (no player offers a like command).</summary>
+    private MediaSnapshot? Hearted(MediaSnapshot? snap) =>
+        snap is { } s && favorites is { } list ? s with { Liked = list.IsLiked(s.App, s.Title, s.Artist) } : snap;
 
     internal static bool IsIdle(long lastRequest, long now) => now - lastRequest >= WantedForMs;
     internal static bool IsStale(long lastReading, long now) => now - lastReading > FreshForMs;
@@ -961,6 +988,7 @@ public sealed class MediaMonitor : BackgroundService
 
     public async Task<bool> Control(string action, long? ms)
     {
+        if (action is "like") return ToggleLike(); // the heart is PhoneBox's own: no player is involved
         await RefreshIfIdle(); // which player to ask comes from the last reading
         bool ok;
         if (OperatingSystem.IsMacOS())
