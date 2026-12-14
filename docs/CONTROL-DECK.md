@@ -54,6 +54,8 @@ preview data and catalog entries do not replace those checks.
 4. Add a template or individual widgets under **Pages**, enable needed control permissions, then Save. Template
    creation does not install external applications or create executable bindings automatically.
 
+In the Media remote widget options, turn on **Hide widget title** to make more room for the track and playback controls.
+
 Turn on **Show media sources** in the Media remote widget options to put a source picker in its header.
 It shares the standalone **Media sources** selection. Tapping a badge selects a player. Playback continues in its current state. The picker hides for a pinned player or when fewer than two players are available.
 The Control Deck lists only one current player on Linux and macOS, so the picker currently appears only on Windows.
@@ -100,6 +102,18 @@ manifests on Windows, not playlist webpages.
 | GitHub workflows | Install/sign in to `gh`; configure owner/repo, workflow filename and optional ref | Dispatch success means accepted by GitHub CLI, not a completed workflow. |
 | Services | Configure the actual Windows service name and start/stop/restart | Reads real service state; restart waits for stop/start state transitions. Permission failures are reported. |
 | Docker / Home Assistant | Configure their existing integrations and widget control permissions | Existing container and entity/scene controls remain available; no duplicate daemon or account is introduced. |
+
+### Spotify queue player buttons
+
+The Spotify queue widget has player buttons in its Now playing card: shuffle, previous, play/pause, next, repeat (off,
+then the playlist, then the song) and a heart for liked songs. Turn them off with the widget's **Player buttons** option.
+
+- They go through the Spotify Web API like the queue taps, so they control whichever device Spotify is playing on, and use
+  `user-modify-playback-state`, which Spotify control already asks for.
+- Shuffle, repeat and play/pause show the state Spotify reports. The agent reads it from `me/player` with the queue, so
+  the buttons add no request.
+- The heart shows whether the song is in your liked songs only when the library scopes are granted (a Spotify library
+  widget is in use). The agent asks once each time the song changes. Without them the heart still saves the song.
 
 ### Spotify library
 
@@ -187,7 +201,7 @@ ticked and marked unavailable; when none of the ticked devices is connected the 
 after a driver update.
 
 Listening is an explicit desktop opt-in and a user-started phone action. It streams default-output loopback PCM to the
-phone (on Linux the default output's monitor through `parec`, on PipeWire only, as 16-bit stereo; silence is not sent), stops when its widget leaves view, and allows at most two listeners. The agent streams only to a phone that shows a Listen to PC audio widget on an enabled page, and a slow phone gets the newest audio (old packets are dropped) rather than a growing delay. On Linux the opt-in is its own switch (`controls.linuxListening`, off by default), and KDE Plasma's tray shows the capture as microphone use. Enabling it does not reroute other apps.
+phone (on Linux the default output's monitor through `parec`, on PipeWire only, as 16-bit stereo; silence is not sent), stops when its widget leaves view, and allows at most two listeners. A Listen widget with **Keep playing on other pages** on (off by default) instead keeps playing while another page is shown — still stopping when the panel is hidden — and the panel shows a 🎧 sign while it plays: tap the sign or any Listen button to stop. The media (Now Playing) widget can carry the same button in its volume row with its **Listen to PC audio** option on (the agent then authorizes that widget by name only with the option on, and its own **Keep playing on other pages** option decides the same way). The agent streams only to a phone that shows a Listen to PC audio widget on an enabled page, and a slow phone gets the newest audio (old packets are dropped) rather than a growing delay. On Linux the opt-in is its own switch (`controls.linuxListening`, off by default), and KDE Plasma's tray shows the capture as microphone use. Enabling it does not reroute other apps.
 On Windows, **Settings › Control Deck › Output to listen to** can pick another playback device, for example a virtual
 cable (VB-Cable's `CABLE Input`) that applications play into, so their sound reaches the phone without the PC's
 speakers. If the chosen output is not there when listening starts, nothing is sent: the agent does not fall back to
