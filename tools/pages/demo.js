@@ -27,7 +27,7 @@
     ['screenoff', 'Screen Off', '🌙', '#8b5cf6'], ['lock', 'Lock', '🔒', '#ef4444'], ['settings', 'Settings', '⚙️', '#94a3b8'],
   ].map(([id, label, icon, color]) => ({ id, label, icon, color, cmd: id === 'mute' ? 'builtin:mute' : 'demo', args: null, toggle: false }));
   const PAGES = ['home', 'dashboard', 'ai', 'work', 'system', 'procs', 'deck', 'music', 'status', 'ambient', 'world', 'daily', 'markets', 'feeds', 'focus', 'calm', 'clock', 'automation', 'planner', 'nightstand', 'weekend', 'focuswork',
-    'codexbar', 'devops', 'audio-deck', 'stream-deck', 'meeting-deck', 'development-deck', 'music-deck', 'system-deck', 'desktop', 'music-visualizer', 'hermes'];
+    'codexbar', 'devops', 'audio-deck', 'stream-deck', 'meeting-deck', 'development-deck', 'music-deck', 'system-deck', 'desktop', 'music-visualizer', 'hermes', 'second-brain', 'weather'];
 
   let catalog = null;
   async function loadCatalog() {
@@ -44,7 +44,7 @@
   async function loadConfig() {
     let c = store.get('pb-demo-config', null);
     if (c) return c;
-    const { templates } = await loadCatalog();
+    const { templates, widgets } = await loadCatalog();
     // A tab can save a layout while the first catalog request is still pending.
     c = store.get('pb-demo-config', null);
     if (c) return c;
@@ -80,10 +80,20 @@
       opencode: { phoneApprovals: false, sessions: false, timeoutSec: 90, onlyWhenAway: false, alwaysCountdownSec: 10, watchWsl: false, shareSessionTitles: false },
       pages: PAGES.filter((id) => byId[id]).map((id) => {
         const t = byId[id], seen = {};
+        // like the editor's pick() (settings.html defaultOptions): a template lists only what differs from the
+        // defaults, so fill them in here too or a widget that relies on one (a note's text) starts blank in the demo
+        const defaultsFor = (type) => {
+          const options = {};
+          for (const o of widgets.find((x) => x.type === type)?.options || []) {
+            if (o.key === 'providers' && ['clock', 'quotas', 'codexbar'].includes(type)) continue;
+            options[o.key] = Array.isArray(o.default) ? [...o.default] : o.default;
+          }
+          return options;
+        };
         return { appearance: null, id, title: t.title, icon: t.icon, enabled: true, idleSec: null, widgets: t.widgets.map((w) => {
           const n = (seen[w.type] = (seen[w.type] || 0) + 1);
           const control = w.type === 'docker' || /^obs(-|$)/.test(w.type) ? { control: true } : {};
-          return { ...w, id: n === 1 ? w.type : `${w.type}-${n}`, options: { ...(w.options || {}), ...control } };
+          return { ...w, id: n === 1 ? w.type : `${w.type}-${n}`, options: { ...defaultsFor(w.type), ...(w.options || {}), ...control } };
         }) };
       }),
       shortcuts: SHORTCUTS,
@@ -166,6 +176,8 @@
       askFirst: a.askFirst !== false, stateKey: a.stateKey || null, range: a.range ? mqttRange(a.range) : null }));
     return shown.length ? shown : null;
   }
+  // the catalog's minimum size of a widget type, as Catalog.MinSize: 1 × 1 for a type it does not list
+  const catalogMin = (type) => { const e = catalog?.widgets?.find((x) => x.type === type); return [e?.minW ?? 1, e?.minH ?? 1]; };
   function publicConfig(c) {
     const options = (w) => w.type === 'command'
       ? Object.fromEntries(Object.entries(w.options || {}).filter(([k]) => k === 'title' || k === 'interval'))
@@ -173,7 +185,8 @@
         ? Object.fromEntries(Object.entries(w.options || {}).filter(([k]) => ['control', 'language', 'offline', 'tts'].includes(k)))
         : w.options ?? null;
     return {
-      weather: c.weather, codexBar: c.codexBar, night: c.night, display: c.display,
+      // fontStyle: like AgentConfig's normalizer, an unknown value reads as "system"
+      weather: c.weather, codexBar: c.codexBar, night: c.night, display: c.display && { ...c.display, fontStyle: ['rounded', 'serif', 'mono'].includes(c.display.fontStyle) ? c.display.fontStyle : 'system' },
       // homePage: the agent sends a device's own home page (Settings › Phones); the demo has no devices, so a config
       // that sets it stands in for one (see device-panel.spec.js)
       homePage: c.homePage ?? null,
@@ -183,7 +196,11 @@
       // customFont: the agent sets it while a custom font is uploaded; the demo serves no font, so a config that
       // sets it also needs /agent/api/font mocked (see custom-font.spec.js)
       customFont: c.customFont ?? null,
-      pages: (c.pages || []).map((p) => ({ id: p.id, title: p.title, icon: p.icon, enabled: p.enabled !== false, idleSec: p.idleSec ?? null, appearance: p.appearance ?? null,
+      // plugins / pluginApi: the agent announces the plugins a phone may fetch (id, rev, api, widgets); the demo has no plugin
+      // store, so a config that sets them also needs /agent/api/plugin mocked (see plugin-widget.spec.js)
+      plugins: Array.isArray(c.plugins) ? c.plugins.map(({ id, rev, api, widgets }) => ({ id, rev, api, widgets })) : [],
+      pluginApi: [1],
+      pages: (c.pages || []).map((p) => ({ id: p.id, title: p.title, icon: p.icon, enabled: p.enabled !== false, subPage: p.subPage === true ? true : undefined, idleSec: p.idleSec ?? null, appearance: p.appearance ?? null,
         // like AgentConfig.ToPublic: the page's photo background options, without the folder (that stays with the agent)
         photoBg: photoBgFor(p.photoBg),
         // pictureRev: the agent sets it while the page has its own uploaded picture and uses it; the demo serves no
@@ -192,12 +209,15 @@
         // like AgentConfig.ToPublic: a page's own upright layout, and each widget's place on it
         upright: p.upright === true ? true : undefined,
         widgets: (p.widgets || []).map((w) => ({ id: w.id, type: w.type, x: w.x, y: w.y, w: w.w, h: w.h, appearance: w.appearance ?? null,
+          // like AgentConfig.ToPublic: the smallest size the agent accepts for the widget (1 x 1 until the catalog has loaded:
+          // /api/config never waits for it, the /place mock below does and enforces the real minimum)
+          minW: catalogMin(w.type)[0], minH: catalogMin(w.type)[1],
           landscapeHidden: w.landscapeHidden === true ? true : undefined,
           upright: p.upright === true && w.upright ? { ...w.upright } : undefined, options: options(w) })) })),
       // iconRev / iconUpload: the agent sets them when a shortcut has a picture (and when the user uploaded it). The demo
       // has no uploads and serves no /agent/api/shortcuts/icon, so a config that sets them also needs that image mocked
       // (see button-cover.spec.js); without one the key keeps its emoji.
-      shortcuts: (c.shortcuts || []).map(({ id, label, icon, color, toggle, cmd, longPress, cycle, iconRev, iconUpload, iconSize }) => ({ id, label, icon, color, iconSize: typeof iconSize === 'string' && ['m', 'l', 'max'].includes(iconSize.trim().toLowerCase()) ? iconSize.trim().toLowerCase() : undefined, toggle: !!toggle || cmd === 'builtin:mute', cycle: cmd === 'builtin:cycle' && (cycle || []).length > 0, hold: !!longPress && longPress !== id && (c.shortcuts || []).some((x) => x.id === longPress), iconRev: iconRev ?? null, iconUpload: iconUpload === true })),
+      shortcuts: (c.shortcuts || []).map(({ id, label, icon, color, toggle, cmd, longPress, subPage, subPageHold, cycle, iconRev, iconUpload, iconSize, iconStyle }) => ({ id, label, icon, color, iconStyle: typeof iconStyle === 'string' && iconStyle.trim().toLowerCase() === 'tile' ? 'tile' : undefined, iconSize: typeof iconSize === 'string' && ['m', 'l', 'max'].includes(iconSize.trim().toLowerCase()) ? iconSize.trim().toLowerCase() : undefined, toggle: !!toggle || cmd === 'builtin:mute', cycle: cmd === 'builtin:cycle' && (cycle || []).length > 0, subPage: (c.pages || []).some((p) => p.id === subPage && p.enabled !== false) ? subPage : undefined, subPageHold: !!subPageHold, hold: !!longPress && longPress !== id && (c.shortcuts || []).some((x) => x.id === longPress), iconRev: iconRev ?? null, iconUpload: iconUpload === true })),
       rules: (c.rules || []).map(({ id, name, enabled, when }) => ({ id, name, enabled: enabled !== false, when })),
       // like AgentConfig.ToPublic: each camera's rate, and whether it is this computer's screen; never its name or address
       cameras: (c.cameras?.sources || []).map((s) => ({ id: s.id, fps: s.fps || 5, screen: s.kind === 'desktop' || s.kind === 'tab' })),
@@ -321,7 +341,7 @@
         cpu: Math.max(1, wave(37, 8, 46, 0, 6)), cpuName: 'AMD Ryzen 9 7950X 16-Core Processor', cpuTemp: wave(60, 52, 68), cpuPower: wave(41, 38, 96, 2, 4),
         ramUsedGb: wave(120, 21, 24), ramTotalGb: 64, swapUsedGb: wave(90, 1.2, 2.4), swapTotalGb: 8, netDownBps: Math.max(0, wave(23, 0.2e6, 9e6, 0, 1e6)), netUpBps: Math.max(0, wave(17, 40e3, 600e3, 1, 50e3)),
         uptimeSec: 3 * 86400 + 5 * 3600 + Math.floor((now() - START) / 1000), seq: Math.floor(now() / 1000),
-        disks: [{ name: 'C:', usedGb: 612, totalGb: 1000 }, { name: 'D:', usedGb: 1450, totalGb: 2000 }, { name: 'E:', usedGb: 310, totalGb: 4000 }],
+        disks: [{ name: 'C:', usedGb: 612, totalGb: 1000, isSystem: true }, { name: 'D:', usedGb: 1450, totalGb: 2000 }, { name: 'E:', usedGb: 310, totalGb: 4000 }],
         ...(() => {
           const gpus = [
             { name: 'NVIDIA GeForce RTX 4080', util: Math.max(0, wave(29, 4, 38, 2, 4)), temp: wave(50, 46, 61), power: wave(29, 38, 140, 2),
@@ -485,6 +505,11 @@
         { label: 'Weekly', percent: 9, resetsAt: n + 2.1 * 86400e3, windowSec: 604800 }] },
       // off by default, so it shows only where a widget or the shared list picks Cline
       { id: 'cline', name: 'Cline', plan: '$12.40 left', updatedAt: n - 130e3, extra: 'Pro', error: null, codex: null, source: 'local', limits: [] },
+      // off by default, so it shows only where a widget or the shared list picks OpenCode Go
+      { id: 'opencodego', name: 'OpenCode Go', plan: 'Go', updatedAt: n - 100e3, extra: null, error: null, codex: null, source: 'local', limits: [
+        { label: '5-hour', percent: 5, resetsAt: n + 1.2 * 3600e3, windowSec: 18000 },
+        { label: 'Weekly', percent: 7, resetsAt: n + 2.4 * 86400e3, windowSec: 604800 },
+        { label: 'Monthly', percent: 33, resetsAt: n + 9.5 * 86400e3, windowSec: 2592000 }] },
     ] };
   }
 
@@ -516,8 +541,7 @@
           { repo: 'acme/web', title: 'Dark mode for the dashboard', type: 'PullRequest', reason: 'review_requested', number: 1288, updated: n - 4 * 60e3 },
           { repo: 'acme/api', title: 'Deploy failed on main', type: 'CheckSuite', reason: 'ci_activity', number: 0, updated: n - 20 * 60e3 },
           { repo: 'acme/cli', title: 'Crash when the config file is empty', type: 'Issue', reason: 'mention', number: 61, updated: n - 3 * 3600e3 }] },
-      // the same hook state and approval switch the settings page's demo shows (/api/workbuddy/hook, the defaults),
-      // plus the usage aggregates the details panel draws (showUsage on: today, this month, the busiest models)
+      // the same hook state and approval switch the settings page's demo shows (/api/workbuddy/hook, the defaults)
          hermes: { online: true, titles: true, agents: [
          { name: 'arquitecto', status: 'idle', tokens: 412000, cost: 1.24, sessions: 12, lastActive: now() - 3 * 3600e3, model: 'upstage/solar-mini-4-5:free' },
          { name: 'backend', status: 'busy', tokens: 187000, cost: 0.52, sessions: 5, lastActive: now() - 40e3, model: 'upstage/solar-mini-4-5:free' },
@@ -891,7 +915,9 @@
     }
     if (path.startsWith('/api/controls/command/') && method === 'POST') return json(await controlCommand(path.split('/').pop(), q));
     if (path === '/api/state') return json(state(q.has('ev') ? +q.get('ev') : null));
-    if (path === '/api/config') return json({ version: cfgVersion(), config: publicConfig(await config()) });
+    // the agent always sends each widget's minimum size; the demo has it once the catalog is loaded, so with card editing on (the
+    // only thing that reads it) the config waits for it. Specs that hold the catalog back never switch that on.
+    if (path === '/api/config') { if ((await config()).display?.phoneCardEdit === true) await loadCatalog().catch(() => {}); return json({ version: cfgVersion(), config: publicConfig(await config()) }); }
     if (path.startsWith('/api/widget/') && path.endsWith('/note') && method === 'POST') {
       const parts = path.split('/');
       const pageId = decodeURIComponent(parts[3]);
@@ -932,6 +958,39 @@
       store.set('pb-demo-config', c);
       store.set('pb-demo-version', cfgVersion() + 1);
       return json({ version: cfgVersion(), items });
+    }
+    // a card resized on the phone (x and y stay): the agent's rules (PlaceEdit, #1831). Off unless the Display switch is on
+    if (path.startsWith('/api/widget/') && path.endsWith('/place') && method === 'POST') {
+      const parts = path.split('/');
+      const c = await config();
+      if (c.display?.phoneCardEdit !== true) return json({ error: 'editing cards on the phone is off' }, 403);
+      const n = {};
+      for (const k of ['x', 'y', 'w', 'h']) { if (!/^\d{1,3}$/.test(q.get(k) || '')) return json({ error: 'x, y, w and h must be whole numbers' }, 400); n[k] = +q.get(k); }
+      if (!/^\d+$/.test(q.get('version') || '')) return json({ error: 'version is missing' }, 400);
+      const pg = (c.pages || []).find((p) => p.id === decodeURIComponent(parts[3]));
+      const w = pg && (pg.widgets || []).find((x) => x.id === decodeURIComponent(parts[4]));
+      if (!w) return json({ error: 'widget not found' }, 404);
+      // the place the drag started from: the version alone is only the panel's last applied number, as in the agent
+      const base = {};
+      for (const k of ['x', 'y', 'w', 'h']) { if (!/^\d{1,3}$/.test(q.get('b' + k) || '')) return json({ error: 'the place the resize started from is missing' }, 400); base[k] = +q.get('b' + k); }
+      if (w.x !== base.x || w.y !== base.y || w.w !== base.w || w.h !== base.h) return json({ error: 'changed' }, 409);
+      if (w.x !== n.x || w.y !== n.y) return json({ error: 'only the size can change' }, 400);
+      if (w.landscapeHidden === true) return json({ error: 'widget is not on the landscape layout' }, 400);
+      await loadCatalog();
+      const [minW, minH] = catalogMin(w.type);
+      if (n.w < Math.min(minW, 12) || n.w > 12) return json({ error: 'width out of range' }, 400);
+      const rows = c.display?.tabletRows === true ? 18 : 6; // a phone's 6 rows unless More rows on a tablet is on, as the agent
+      if (n.h < Math.min(minH, rows) || n.h > rows) return json({ error: 'height out of range' }, 400);
+      if (n.x + n.w > 12 || n.y + n.h > rows) return json({ error: 'place is outside the grid' }, 400);
+      if ((pg.widgets || []).some((o) => o !== w && o.landscapeHidden !== true && n.x < o.x + o.w && o.x < n.x + n.w && n.y < o.y + o.h && o.y < n.y + n.h))
+        return json({ error: 'place overlaps another widget' }, 400);
+      if (+q.get('version') !== cfgVersion()) return json({ error: 'changed' }, 409); // over newer settings, as in the agent
+      if (w.w !== n.w || w.h !== n.h) {
+        Object.assign(w, { w: n.w, h: n.h });
+        store.set('pb-demo-config', c);
+        store.set('pb-demo-version', cfgVersion() + 1);
+      }
+      return json({ version: cfgVersion(), place: n });
     }
     if (path.startsWith('/api/widget/') && path.endsWith('/discord-favorite') && method === 'POST') {
       const parts = path.split('/');
@@ -997,6 +1056,26 @@
       return json({});
     }
     if (path === '/api/quotas') return json(quotas());
+    // One WorkBuddy task's usage, as /api/work/usage answers it: which models answered this
+    // task and what it cost today, this month and all time. The demo answers for the wb rows
+    // (workbuddy:12/13/14); an unknown id says "not found", the shape the panel hides on.
+    if (path === '/api/work/usage') {
+      const id = q.get('id') || '';
+      const sid = id.startsWith('workbuddy:') ? id.slice('workbuddy:'.length) : id;
+      const known = ['12', '13', '14'].includes(sid);
+      return json(known ? {
+        enabled: true, available: true, found: true,
+        usage: {
+          today: { calls: 12, tokens: 205_513, credit: 0.42 },
+          month: { calls: 154, tokens: 2_468_301, credit: 4.98 },
+          allTime: { calls: 154, tokens: 2_468_301, credit: 4.98 },
+          models: [
+            { name: 'glm-5.3-flash', calls: 96, tokens: 1_566_024, credit: 2.41 },
+            { name: 'claude-sonnet-4-5', calls: 58, tokens: 902_277, credit: 2.57 },
+          ],
+        },
+      } : { enabled: true, available: true, found: false, usage: null });
+    }
     // made-up recent messages and steps of a Claude Code session (the real ones come from its chat file, and only when switched on)
     if (path === '/api/work/conversation') {
       const n = Date.now();
@@ -1652,6 +1731,12 @@
         if (!c || typeof c !== 'object') return json({ error: 'the settings are not valid JSON' }, 400);
         (c.pages || []).forEach((p, i) => { p.id ||= `page-${i + 1}`; p.title ||= 'Page'; const seen = {}; (p.widgets || []).forEach((w) => { if (!w.id) { const n = (seen[w.type] = (seen[w.type] || 0) + 1); w.id = `${w.type}-${Date.now() % 100000}-${n}`; } }); });
         (c.shortcuts || []).forEach((s, i) => { s.id ||= `shortcut-${i + 1}`; });
+        // Claude Code on other machines: a named row gets an id and a key, as the agent makes them (a demo key, not a real one)
+        if (Array.isArray(c.claude?.remoteMachines)) {
+          const rnd = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+          c.claude.remoteMachines = c.claude.remoteMachines.filter((m) => m && String(m.name || '').trim())
+            .map((m) => ({ id: m.id || rnd(12), name: String(m.name).trim(), key: m.key || rnd(43) }));
+        }
         if (c.jellyfin) { // the key is write-only: left out it is kept, for the same address only, and "" removes it
           const j = c.jellyfin, turnedOn = j.enabled && !old.enabled; // a stored mistake is refused only when it is turned on
           j.apiKey = (j.apiKey ?? (jfSame(j.url, old.url) ? old.apiKey : null))?.trim();
@@ -1669,7 +1754,7 @@
       if (shown.jellyfin) { shown.jellyfin.apiKeySet = !!shown.jellyfin.apiKey; delete shown.jellyfin.apiKey; }
       return json(shown, 200, { 'X-Config-Version': String(cfgVersion()) });
     }
-    if (path === '/api/info') return json({ version: VERSION, os: window.__demoOs || 'windows', sensors: { lhm: 'connected' }, configPath: 'browser storage (demo)', logPath: '—', adb: 'demo', connected: true, devices: ['DEMO0001'], appMissing: [], usbProblem: null, webviewProblem: null });
+    if (path === '/api/info') return json({ version: VERSION, os: window.__demoOs || 'windows', sensors: { lhm: 'connected', source: 'lhm' }, configPath: 'browser storage (demo)', logPath: '—', adb: 'demo', connected: true, devices: ['DEMO0001'], appMissing: [], usbProblem: null, webviewProblem: null });
     // Pairing over Wi-Fi: a placeholder pattern instead of real QR codes (the demo has no agent to pair with)
     if (path === '/api/pair/start' && method === 'POST') {
       const box = (label) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/>${
@@ -1708,6 +1793,11 @@
     if (path === '/api/workbuddy/hook') return json({ installed: false, path: '~/.workbuddy/settings.json' });
     // the Pet widget's own Claude Code hook (Settings › AI), off until installed
     if (path === '/api/pet/hook') return json({ installed: false, path: '' });
+    if (path === '/api/codex/mcp/copy' && method === 'POST') return new Response(null, { status: 204 });
+    if (path === '/api/codex/mcp/registration' || path === '/api/codex/mcp/registration/status') {
+      if (path.endsWith('/registration') && (method === 'POST' || method === 'DELETE')) store.set('pb-demo-codex-mcp', method === 'POST');
+      return json({ state: store.get('pb-demo-codex-mcp', false) ? 'installed' : 'absent' });
+    }
     // what WorkBuddy's Allow always remembered (WorkBuddyAlways.ForSettings), with Forget (?key=) and Forget all
     if (path === '/api/workbuddy/always') {
       let list = store.get('pb-demo-wb-always', null) ?? [
@@ -1738,6 +1828,21 @@
       return json({ installed: false, path: '~/.claude/settings.json', paths: [{ label: null, path: '~/.claude/settings.json', exists: true, installed: false },
         ...extra.map((d) => ({ label: d.label, path: d.dir.replace(/\/$/, '') + '/settings.json', exists: true, installed: false })), ...wsl] });
     }
+    // Claude Code on other machines: what Set up shows (the demo's hooks hold no key, like the agent's)
+    if (path === '/api/claude/remote') {
+      const pin = 'sha256//ZGVtby1waW4tbm90LWEtcmVhbC1jZXJ0aWZpY2F0ZS1rZXk=';
+      const hosts = ['192.168.1.20', '100.101.102.103'];
+      const cmd = (h, ep, max) => `curl -s --noproxy '*' --max-time ${max} -k --pinnedpubkey '${pin}' -X POST https://${h}:8766${ep} -H @"$HOME/.claude/phonebox-hook.key" -H "Content-Type: application/json" --data-binary @- || exit 0`;
+      const hook = (h, ep, max, timeout) => ({ type: 'command', command: cmd(h, ep, max), timeout });
+      const snippet = (h) => JSON.stringify({ hooks: {
+        PermissionRequest: [{ matcher: '*', hooks: [hook(h, '/api/hooks/claude/permission', 3600, 135)] }],
+        PostToolUse: [{ matcher: '*', hooks: [hook(h, '/api/hooks/claude/continued', 3, 10)] }],
+        UserPromptSubmit: [{ hooks: [hook(h, '/api/hooks/claude/continued', 3, 10)] }],
+        Stop: [{ hooks: [hook(h, '/api/hooks/claude/continued', 3, 10)] }, { hooks: [hook(h, '/api/hooks/claude/stop', 3600, 135)] }],
+      } }, null, 2);
+      return json({ enabled: !!(await config()).claude?.remoteHooks, lan: true, port: 8766, hosts, pin, keyFile: '~/.claude/phonebox-hook.key',
+        snippets: Object.fromEntries(hosts.map((h) => [h, snippet(h)])) });
+    }
     if (method !== 'GET') return json({ ok: true });
     return json({ error: 'not in the demo' }, 404);
   }
@@ -1749,6 +1854,8 @@
     // the demo has no custom font: a config that sets customFont asks the network, where a test answers
     // (custom-font.spec.js) and the site has nothing, so the panel keeps the original font
     if (url.pathname.slice(i) === '/api/font') return realFetch(input, init);
+    // a plugin's bundle comes from the agent's plugin store, which the demo does not have: a test answers
+    if (url.pathname.slice(i) === '/api/plugin') return realFetch(input, init);
     // the Pet widget's characters are PNG frames on the computer: the demo has none, and the tests serve their own
     if (url.pathname.slice(i).startsWith('/api/pets')) return realFetch(input, init);
     return handle((init.method || 'GET').toUpperCase(), url.pathname.slice(i), url.searchParams, init.body, new Headers(init.headers || {}));
@@ -1787,6 +1894,8 @@
     ['Late Ferry', 'Hollow Pines'], ['Copper Skies', 'Neon Harbor'], ['Small Hours', 'Low Tide Lights']].map(([title, artist], i) => ({ id: String(7001 + i), title, artist })) };
   if (!window.Android && document.currentScript.dataset.panel !== undefined)
     window.Android = { battery: () => JSON.stringify({ level: 82, plugged: true, temp: 29.5 }), transport: () => 'usb', version: () => VERSION,
+      // the app (Android 10 and later) can end a panel that a plugin froze: plugins run; a test turns it off (plugin-sandbox.spec.js)
+      pluginRecovery: () => !window.__demoNoPluginRecovery,
       is24Hour: () => !new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12,
       haptic() {}, buzz() {}, setBrightness() {}, setVolumeKeys() {},
       // the Apps (this device) widget: made-up apps without icons (the widget shows their first letters); opening does nothing

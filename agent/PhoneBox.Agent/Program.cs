@@ -102,6 +102,7 @@ builder.Services.AddSingleton(usb);
 builder.Services.AddSingleton<AudioControl>();
 builder.Services.AddSingleton<AppCatalog>();
 builder.Services.AddSingleton(_ => new ShortcutIconUploads(Path.Combine(configDir, "icons")));
+builder.Services.AddSingleton(_ => new OutputIcons(Path.Combine(configDir, "icons", "outputs")));
 builder.Services.AddSingleton(_ => new SoundUploads(Path.Combine(configDir, "sounds")));
 builder.Services.AddSingleton(_ => new WallpaperStore(configDir));
 builder.Services.AddSingleton(_ => new FontStore(configDir));
@@ -144,6 +145,8 @@ if (OperatingSystem.IsMacOS())
     builder.Services.AddSingleton(sp => new NotificationBridge(sp.GetRequiredService<IMacNotifier>(), sp.GetRequiredService<ConfigStore>(),
         sp.GetService<ClipboardBridge>(), () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), sp.GetRequiredService<ILogger<NotificationBridge>>()));
     builder.Services.AddHostedService(sp => sp.GetRequiredService<NotificationBridge>());
+    // this Mac's own calendars (Calendar app), read by a small helper app the agent builds on first use
+    builder.Services.AddSingleton<IMacCalendars>(_ => MacCalendars.Create(Path.Combine(configDir, "calendar-reader")));
 }
 #endif
 #if !WINDOWS
@@ -268,6 +271,7 @@ Shortcuts.OnLocked = cfgNow =>
 ControlDeck.MapState(app);
 ControlDeck.MapLevels(app);
 app.Services.GetRequiredService<ControlDeck>().RestoreEqualizer();
+app.Services.GetRequiredService<ControlDeck>().RecoverSilenceSink();
 app.MapPost("/api/controls/command/{kind}", async (string kind, string? id, string? op, int? value, bool? muted,
     string? lease, ControlDeck deck, CancellationToken ct) => Results.Json(await deck.Act(kind, id, op, value, muted, lease, ct)));
 app.MapGet("/api/controls/listen", async (HttpRequest req, HttpResponse response, string? widget, ControlDeck deck, CancellationToken ct) =>
@@ -325,7 +329,13 @@ app.MapGet("/api/controls/spotify/callback", async (string? state, string? code,
     try { return state is not null && code is not null && await spotify.Complete(state, code, ct)
         ? Results.Text("Spotify connected. Return to PhoneBox settings; this tab can be closed.", "text/plain")
         : Results.BadRequest("Spotify sign-in expired or was refused. Start again from desktop settings."); }
-    catch { return Results.BadRequest("Spotify sign-in failed. Start again from desktop settings."); }
+    catch (Exception ex) when (!ct.IsCancellationRequested)
+    {
+        // say why (#1887): Spotify's own error, or the network failure; never the code or a token
+        var reason = ex is IOException or HttpRequestException or TaskCanceledException or JsonException ? ex.Message : ex.GetType().Name;
+        app.Logger.LogWarning("Spotify sign-in failed: {Reason}", reason);
+        return Results.BadRequest($"Spotify sign-in failed: {reason}. Start again from desktop settings.");
+    }
 });
 app.MapGet("/api/controls/obs", async (ObsMonitor obs, CancellationToken ct) => Results.Json(await obs.DeckSnapshot(ct)));
 app.MapPost("/api/controls/obs/{action}", async (string action, string? id, int? value, bool? enabled, ObsMonitor obs, CancellationToken ct) =>
@@ -575,6 +585,9 @@ app.MapGet("/api/settings", (HttpRequest req, ConfigStore cfg, HttpResponse res)
     OllamaConfig.Redact(settings); // and the Ollama API key: "apiKeySet" instead
     ZaiConfig.Redact(settings); // and the Z.ai API key: "apiKeySet" instead
     MiniMaxConfig.Redact(settings); // and the MiniMax subscription key: "apiKeySet" instead
+    OpenCodeGoConfig.Redact(settings); // and the OpenCode Go API key: "apiKeySet" instead
+    KimiConfig.Redact(settings); // and the Kimi for Coding API key: "apiKeySet" instead
+    QuotaAccountsConfig.Redact(settings); // and the keys of the other accounts: "apiKeySet" instead
     KlipperConfig.Redact(settings); // and each Klipper printer's API key: "apiKeySet" instead
     BambuConfig.Redact(settings); // and each Bambu printer's access code: "accessCodeSet" instead
     OctoPrintConfig.Redact(settings); // and each OctoPrint printer's API key: "apiKeySet" instead
@@ -586,7 +599,7 @@ app.MapGet("/api/settings", (HttpRequest req, ConfigStore cfg, HttpResponse res)
     return Results.Text(settings.ToJsonString(ConfigStore.WriteOpts), "application/json; charset=utf-8");
 });
 
-app.MapPut("/api/settings", async (HttpRequest req, ConfigStore cfg, ControlDeck deck, PhotoFrame photos, CameraFeeds cameras, ShortcutIconUploads icons, PagePictures pagePictures, ILogger<Program> log, CancellationToken ct) =>
+app.MapPut("/api/settings", async (HttpRequest req, ConfigStore cfg, ControlDeck deck, PhotoFrame photos, CameraFeeds cameras, ShortcutIconUploads icons, OutputIcons outputIcons, PagePictures pagePictures, ILogger<Program> log, CancellationToken ct) =>
 {
     if (req.ContentType?.StartsWith("application/json") != true) return Results.StatusCode(415);
     using var r = new StreamReader(req.Body);
@@ -652,12 +665,20 @@ app.MapPut("/api/settings", async (HttpRequest req, ConfigStore cfg, ControlDeck
     lock (IconCommit)
     {
         var pagesBefore = cfg.Get().Pages.Select(p => p.Id).ToList();
+        var workbuddySessionsBefore = cfg.Get().WorkBuddy.Sessions;
         err = cfg.Save(body, expected, out savedVersion);
-        // a removed page's picture goes with it, even when a new page in the same save is given its freed id
+        // Turning the WorkBuddy sessions switch off must drop any cached history immediately, just as a
+        // disabled read does — otherwise a stale page could answer until the stamp or TTL invalidates it.
+        if (err is null && workbuddySessionsBefore && !cfg.Get().WorkBuddy.Sessions)
+            WorkBuddyHistory.Forget();
         if (err is null)
+        {
+            outputIcons.Cleanup(cfg.Get());
+            // a removed page's picture goes with it, even when a new page in the same save is given its freed id
             pagePictures.SettingsSaved(pagesBefore,
                 (proposed?.Pages ?? []).Where(p => p is not null).Select(p => ConfigStore.ExplicitPageId(p.Id)).Where(id => id != ""),
                 () => cfg.Get().Pages.Select(p => p.Id));
+        }
     }
     if (err == ConfigStore.Conflict) return Results.Json(new { error = err }, statusCode: StatusCodes.Status409Conflict);
     if (err is not null) return Results.BadRequest(new { error = err });
@@ -724,6 +745,25 @@ app.MapPost("/api/widget/{pageId}/{widgetId}/checklist", (string pageId, string 
     };
 });
 
+// A card resized on the phone (PlaceEdit, #1831): only that widget's w and h (its x and y must stay), checked against the
+// grid, the widget's minimum size and the other cards; refused while Settings › Display has the switch off. Query string
+// only, like the writes above. Over Wi-Fi it needs the paired key like every path under /api/widget, and a browser panel
+// never gets it (BrowserPanel.AllowedForBrowser).
+app.MapPost("/api/widget/{pageId}/{widgetId}/place", (string pageId, string widgetId, string? x, string? y, string? w, string? h, string? bx, string? by, string? bw, string? bh, string? version, ConfigStore cfg, PluginStore plugins) =>
+{
+    long? expected = long.TryParse(version, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : null;
+    PlaceEdit.Result r;
+    lock (IconCommit) r = PlaceEdit.Apply(cfg, pageId, widgetId, x, y, w, h, expected, PlaceEdit.ParseBase(bx, by, bw, bh), plugins.MinSize);
+    return r.Status switch
+    {
+        200 => Results.Ok(new { version = r.Version, place = r.Place }),
+        403 => Results.Json(new { error = r.Error }, statusCode: StatusCodes.Status403Forbidden),
+        404 => Results.NotFound(new { error = r.Error }),
+        409 => Results.Json(new { error = r.Error }, statusCode: StatusCodes.Status409Conflict),
+        _ => Results.BadRequest(new { error = r.Error }),
+    };
+});
+
 app.MapPost("/api/shortcuts/test", async (HttpRequest req, ConfigStore cfg, PushStore push, AudioControl audio, ILogger<Program> log) =>
 {
     if (req.ContentType?.StartsWith("application/json") != true) return Results.StatusCode(415);
@@ -738,7 +778,7 @@ app.MapGet("/api/info", (AdbReverse adb, ConfigStore cfg, SystemMonitor monitor,
 {
     version = AppPaths.Version,
     os = AppPaths.Os,
-    sensors = new { lhm = monitor.LhmStatus },
+    sensors = new { lhm = monitor.LhmStatus, source = monitor.SensorSource },
     configPath = cfg.Path,
     logPath = AppPaths.LogPath,
     adb = AdbReverse.FindAdb(cfg.Get().AdbPath),
@@ -804,9 +844,9 @@ app.MapPost("/api/phone-mic/setup", async (ConfigStore cfg, CancellationToken ct
 app.MapPost("/api/phone/open", async (AdbReverse adb) => { await adb.OpenPanelAsync(); return Results.Ok(); });
 
 // Widget types and page templates for the settings page's layout editor.
-// Plugins (#40, stage 1; docs/PLUGINS-DESIGN.md): managed from the settings page only. None of these is in
-// Lan.AllowedOverLan or the USB link's list, and the filter answers 404 on any other port as well. The bundle route is
-// local-only too until the panel uses it.
+// Plugins (#40, stage 1; docs/PLUGINS-DESIGN.md): /api/plugins/* is managed from the settings page only. None of it is in
+// Lan.AllowedOverLan or the USB link's list, and the filter answers 404 on any other port as well. GET /api/plugin (the
+// bundle of a plugin that is on and used) is the one route the phone's ports serve.
 PluginApi.Map(app, Port);
 // read the plugin folders at start, so a plugin changed while the agent was stopped is switched off now
 _ = app.Services.GetRequiredService<PluginStore>();
@@ -904,6 +944,10 @@ object State(IServiceProvider sp, long? ev, bool includeAndroid = true, string? 
 
 // Upcoming calendar events (Agenda widget); the feed URLs stay here.
 app.MapGet("/api/calendar", (CalendarMonitor cal) => Results.Json(cal.Snapshot()));
+// The calendars of this Mac, for Settings › Calendars: the click that lists them may let macOS ask for access. Local only (not on
+// the Wi-Fi allow-list): the phone never sees calendar names it was not given.
+app.MapPost("/api/calendars/mac", async (IServiceProvider services, CancellationToken ct) =>
+    Results.Json(services.GetService<IMacCalendars>() is { } mac ? await mac.ListAsync(ask: true, ct) : MacCalendarSource.NotHere));
 
 // Headlines for the Feeds widget; the feed and article addresses stay here, the phone opens an article by its id.
 app.MapGet("/api/feeds", (FeedMonitor feeds) =>
@@ -1498,34 +1542,66 @@ app.MapGet("/api/stream", async (HttpContext ctx, PushStore push, SessionMonitor
     }
 });
 
-// Claude Code PermissionRequest hook (local only): waits for Allow / Deny from the phone, prints nothing otherwise.
+// Claude Code's hooks come from this computer (the local port) or, with Settings › Claude Code on other machines on, from
+// another machine over the Wi-Fi port with that machine's own key (Lan.RemoteHookMachine). RequestGate left the machine
+// whose key matched; its name is what the card shows.
+static ClaudeRemoteMachine? RemoteMachine(HttpContext ctx) => ctx.Items[ClaudeHook.RemoteMachineItem] as ClaudeRemoteMachine;
+// a remote machine's answer goes back only while it may still have one (see ClaudeHook.StillAllowed)
+static IResult HookOutput(object? output, HttpContext ctx, ConfigStore cfg) =>
+    output is null || (RemoteMachine(ctx) is { } m && !ClaudeHook.StillAllowed(m, cfg.Get().Claude)) ? Results.Text("") : Results.Json(output);
+
+// Claude Code PermissionRequest hook: waits for Allow / Deny from the phone, prints nothing otherwise.
 app.MapPost(ClaudeHook.Endpoint, async (HttpRequest req, ConfigStore cfg, ApprovalStore approvals, SessionMonitor sessions) =>
 {
     JsonElement input;
     try { using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted); input = doc.RootElement.Clone(); }
     catch (JsonException) { return Results.Text(""); }
-    var output = await ClaudeHook.HandleAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted);
-    return output is null ? Results.Text("") : Results.Json(output);
+    var output = await ClaudeHook.HandleAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted, RemoteMachine(req.HttpContext));
+    return HookOutput(output, req.HttpContext, cfg);
 });
-// Claude Code Stop hook (local only): with Reply from the phone on, waits for a typed reply, prints nothing otherwise.
+// Claude Code Stop hook: with Reply from the phone on, waits for a typed reply, prints nothing otherwise.
 app.MapPost(ClaudeHook.StopEndpoint, async (HttpRequest req, ConfigStore cfg, ApprovalStore approvals, SessionMonitor sessions) =>
 {
     JsonElement input;
     try { using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted); input = doc.RootElement.Clone(); }
     catch (JsonException) { return Results.Text(""); }
-    var output = await ClaudeHook.HandleStopAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted);
-    return output is null ? Results.Text("") : Results.Json(output);
+    var output = await ClaudeHook.HandleStopAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted, RemoteMachine(req.HttpContext));
+    return HookOutput(output, req.HttpContext, cfg);
 });
-// Claude Code went on without the phone (answered in its own window): withdraw that card (local only)
+// Claude Code went on without the phone (answered in its own window): withdraw that card. A remote machine withdraws
+// only its own cards.
 app.MapPost(ClaudeHook.ContinuedEndpoint, async (HttpRequest req, ApprovalStore approvals) =>
 {
     try
     {
         using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted);
-        ClaudeHook.Continued(doc.RootElement, approvals);
+        ClaudeHook.Continued(doc.RootElement, approvals, RemoteMachine(req.HttpContext));
     }
     catch (JsonException) { }
     return Results.Text("");
+});
+// Settings › Claude Code on other machines (local only): what to put on another machine. The hooks hold no key; the
+// page shows each machine's key from the settings it already has.
+app.MapGet("/api/claude/remote", (ConfigStore cfg) =>
+{
+    var c = cfg.Get();
+    if (lanCert is null) return Results.Json(new { enabled = c.Claude.RemoteHooks, lan = false });
+    var pin = ClaudeHook.PublicKeyPin(lanCert);
+    // the configured extra addresses too (a NAT address the other machine reaches), as /api/lan offers them; they are
+    // private IPv4 only (Lan.NormalizeExtraHosts), so nothing else reaches the shell command in the hooks
+    var hosts = Lan.Addresses(c.Lan.ExtraHosts).Distinct().ToList();
+    return Results.Json(new
+    {
+        enabled = c.Claude.RemoteHooks,
+        lan = true,
+        port = lanCfg.Port,
+        hosts,
+        pin,
+        keyFile = ClaudeHook.RemoteKeyFile,
+        // one per address of this computer: the page offers the one the other machine can reach
+        snippets = hosts.ToDictionary(h => h, h => ClaudeHook.RemoteHooksSnippet(h, lanCfg.Port, pin, c.Claude.TimeoutSec)
+            .ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })),
+    });
 });
 app.MapAiActivity(Port); // Claude Code's tool calls, for the Pet widget (its own hook, off until installed)
 app.MapPetSprites(configDir); // the Pet widget's characters from PNG frames
@@ -1539,10 +1615,72 @@ app.MapGet("/api/claude/hook", (ConfigStore cfg) =>
 app.MapPost("/api/claude/hook", (ConfigStore cfg) => ClaudeHook.ConfigureAll(true, Port, cfg.Get().Claude) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
 app.MapDelete("/api/claude/hook", (ConfigStore cfg) => ClaudeHook.ConfigureAll(false, Port, cfg.Get().Claude) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
 
+// One WorkBuddy task's own usage, for the task-details panel: which models answered it and what it
+// cost today / this month / all time. Off until Settings › General › WorkBuddy › "Show WorkBuddy
+// sessions" is on; while off the transcript tree is never touched. A missing transcript answers
+// found:false; an unreadable one available:false; a bad id 400 — never a 500.
+app.MapGet("/api/work/usage", (string? id, ConfigStore cfg) =>
+{
+    var sid = id is { } raw && raw.StartsWith("workbuddy:", StringComparison.Ordinal)
+        ? raw["workbuddy:".Length..] : id;
+    if (sid is null || !WorkBuddyIds.Usable(sid))
+        return Results.BadRequest(new { error = "invalid session id" });
+    var settings = cfg.Get().WorkBuddy;
+    // same two switches that gate the frame's whole-home usage: turning "show usage" off must
+    // hide this task's usage too, not just the aggregate card.
+    var result = WorkBuddyTaskUsage.Read(sid, settings.Sessions && settings.ShowUsage);
+    if (!result.Enabled) return Results.Json(new { enabled = false, available = false, found = false, usage = (object?)null });
+    if (!result.Found || result.Usage is null)
+        return Results.Json(new { enabled = true, available = result.Available, found = false, usage = (object?)null });
+    var u = result.Usage;
+    return Results.Json(new
+    {
+        enabled = true,
+        available = true,
+        found = true,
+        usage = new
+        {
+            today = new { calls = u.Today.Calls, tokens = u.Today.Tokens, credit = u.Today.Credit },
+            month = new { calls = u.Month.Calls, tokens = u.Month.Tokens, credit = u.Month.Credit },
+            allTime = new { calls = u.AllTime.Calls, tokens = u.AllTime.Tokens, credit = u.AllTime.Credit },
+            models = u.Models.Select(m => new { name = m.Name, calls = m.Calls, tokens = m.Tokens, credit = m.Credit }),
+        },
+    });
+});
+
+// Recent WorkBuddy chats for the phone's history fold-out, read read-only from ~/.workbuddy/workbuddy.db.
+// Off until Settings › General › WorkBuddy › "Show WorkBuddy sessions" is on; while off the store is never
+// opened. A missing/old store degrades to available:false and a bad parameter to 400 — never a 500.
+app.MapGet("/api/work/history", (string? window, long? beforeMs, string? beforeId, ConfigStore cfg) =>
+{
+    // Capture the cache generation before reading the Sessions setting, so a concurrent Forget()
+    // between the setting read and WorkBuddyHistory.Read invalidates the in-flight result.
+    var generation = WorkBuddyHistory.Generation;
+    var settings = cfg.Get().WorkBuddy;
+    var result = WorkBuddyHistory.Read(
+        window ?? "d30", beforeMs, beforeId,
+        settings.Sessions, settings.ShareSessionTitles,
+        capturedGeneration: generation);
+    if (result.BadParameter)
+        return Results.BadRequest(new { error = "invalid history parameters" });
+    return Results.Json(new
+    {
+        enabled = result.Enabled,
+        available = result.Available,
+        now = result.Now,
+        total = result.Total,
+        items = result.Items.Select(r => new { id = r.Id, status = r.Status, since = r.Since, title = r.Title }),
+        next = result.Next,
+    });
+});
+
 // The recent messages and steps of one running Claude Code session, for the phone's session details. Off until the user
 // turns on Settings › Claude Code › "Show the conversation on the phone"; only a session the monitor currently sees.
 app.MapGet("/api/work/conversation", (string id, ConfigStore cfg, SessionMonitor sessions) =>
 {
+    // a Kiro session: its own log and its own switch (Settings › Kiro › "Show the conversation on the phone")
+    if (id.StartsWith("kiro:", StringComparison.Ordinal))
+        return Results.Json(KiroTranscript.ForPhone(cfg.Get().Kiro.ShareConversation, sessions.Snapshot(), id, sessions.KiroSessionDir));
     // a session inside WSL keeps its chat file in the distro's home; a distro that stopped is not read (that would start it)
     var home = sessions.ConversationHome(id, out var usable);
     var (rows, claudeDir) = sessions.ConversationSource(id);
@@ -1561,6 +1699,20 @@ app.MapPost(CodexHook.Endpoint, async (HttpRequest req, ConfigStore cfg, Approva
     return output is null ? Results.Text("") : Results.Json(output);
 });
 app.MapGet("/api/codex/hook", () => Results.Json(new { installed = CodexHook.Installed(), path = CodexHook.HooksPath }));
+#if WINDOWS
+// Only the desktop client creates a question. The phone answers via the existing card API.
+var phoneQuestions = new PhoneQuestions(TimeProvider.System);
+app.MapPost(PhoneQuestions.Endpoint, (HttpRequest req, ConfigStore cfg, ApprovalStore approvals) =>
+    phoneQuestions.HandleAsync(req, Port, cfg, approvals));
+app.MapPost(PhoneQuestions.Endpoint + "/copy", (HttpRequest req, ConfigStore cfg) =>
+    PhoneQuestions.CopyAddress(req, Port, cfg, PhoneBox.Agent.Clipboard.SetText));
+// Even checking registration starts the CLI. Require a same-origin Settings POST for that, too.
+var codexRegistration = new CodexMcpRegistration(CodexQuota.Find);
+app.MapPost(CodexMcpRegistration.Route + "/status", (HttpRequest req, ConfigStore cfg) =>
+    codexRegistration.HandleAsync(req, Port, cfg, checkOnly: true));
+app.MapMethods(CodexMcpRegistration.Route, ["POST", "DELETE"], (HttpRequest req, ConfigStore cfg) =>
+    codexRegistration.HandleAsync(req, Port, cfg, checkOnly: false));
+#endif
 app.MapPost("/api/codex/hook", (ConfigStore cfg) => CodexHook.Configure(true, Port, cfg.Get().Claude.TimeoutSec) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
 app.MapDelete("/api/codex/hook", (ConfigStore cfg) => CodexHook.Configure(false, Port, cfg.Get().Claude.TimeoutSec) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
 
@@ -1674,19 +1826,21 @@ app.MapGet("/api/spectrum", (SpectrumAnalyzer spectrum) =>
 app.MapGet("/api/widget/{page}/{widget}", (string page, string widget, bool? force, CommandRunner runner) =>
     runner.Get(page, widget, force == true) is { } r ? Results.Json(r) : Results.NotFound());
 
-app.MapGet("/api/config", (ConfigStore cfg, HttpRequest req, ShortcutIconUploads icons, SoundUploads sounds, WallpaperStore wallpaper, PagePictures pagePictures, FontStore font) =>
+app.MapGet("/api/config", (ConfigStore cfg, HttpRequest req, ShortcutIconUploads icons, SoundUploads sounds, WallpaperStore wallpaper, PagePictures pagePictures, FontStore font, PluginStore pluginStore) =>
 {
     var (settings, version) = cfg.GetLive();
     // the phone the request came from (its tunnel key) is the one "Phone to use" names, also by a remembered phone's
     // serial number while it is on Wi-Fi ADB
     var standby = req.HttpContext.Connection.LocalPort == usb.Port && !string.IsNullOrEmpty(settings.DeviceSerial)
         && adbReverse.PinnedAny(settings, usb.SerialsOf(req.Headers.Authorization));
+    var device = req.Headers["X-PhoneBox-Device"].ToString();
     return Results.Json(new
     {
         version = version.ToString(CultureInfo.InvariantCulture),
-        config = settings.ToPublic(req.Headers["X-PhoneBox-Device"].ToString(),
+        config = settings.ToPublic(device,
             s => icons.Revision(s.Id) is { } up ? (up, true) : (ShortcutIcons.Revision(s), false), wallpaper.Revision(), standby,
-            pagePicture: pagePictures.Revision, soundRev: sounds.Revision, customFont: font.Info())
+            pagePicture: pagePictures.Revision, soundRev: sounds.Revision, customFont: font.Info(),
+            plugins: pluginStore.Announce(settings, device), minSize: t => pluginStore.MinSize(settings, t))
     });
 });
 
@@ -1937,10 +2091,15 @@ app.MapPost("/api/run/{id}", (string id, bool? hold, string? value, ConfigStore 
 // icon, when its command is an actual file on disk. 404 when neither exists (shell addresses, protocol handlers,
 // URLs, builtin: commands, and App Execution Alias stubs with no icon of their own), so the phone shows the emoji.
 // upload=true: the upload only (see ShortcutIcons.Picture).
-app.MapGet("/api/shortcuts/icon", (string id, bool? upload, ConfigStore cfg, ShortcutIconUploads icons, HttpResponse res) =>
+// output=true: a saved Output selection picture, never a program icon.
+app.MapGet("/api/shortcuts/icon", (string id, bool? upload, bool? output, ConfigStore cfg, ShortcutIconUploads icons, OutputIcons outputIcons, HttpResponse res) =>
 {
-    if (cfg.Get().Shortcuts.FirstOrDefault(s => s.Id == id) is not { } sc) return Results.NotFound();
-    if (ShortcutIcons.Picture(sc, icons, upload == true) is not { } found) return Results.NotFound();
+    var config = cfg.Get();
+    var picture = output == true ? outputIcons.Read(id, config)
+        : config.Shortcuts.FirstOrDefault(s => s.Id == id) is { } sc ? ShortcutIcons.Picture(sc, icons, upload == true) : null;
+    if (picture is not { } found) return Results.NotFound();
+    // Only output pictures are addressed by content hash. A shortcut id can keep its name across uploads.
+    if (output == true) res.Headers.CacheControl = "private, max-age=31536000, immutable";
     res.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
     res.Headers["X-Content-Type-Options"] = "nosniff";
     return Results.File(found.Bytes, found.ContentType);
@@ -1951,6 +2110,20 @@ app.MapGet("/api/shortcuts/icon", (string id, bool? upload, ConfigStore cfg, Sho
 // phone only ever needs to read an icon (GET /api/shortcuts/icon, above), never write one.
 app.MapPost("/api/settings/shortcut-icon", (string id, HttpRequest req, ConfigStore cfg, ShortcutIconUploads icons) =>
     UploadShortcutIconAsync(id, req.Headers["X-Config-Version"], req.Body, req.ContentType, cfg, icons));
+
+// Immutable uploads need no version bump. A successful settings save publishes the chosen pictures and
+// discards unused ones under the same lock, so a stale tab cannot upload against an already replaced config.
+app.MapPost("/api/settings/output-icon", async (HttpRequest req, ConfigStore cfg, OutputIcons outputIcons) =>
+{
+    var bytes = await ShortcutIconUploads.ReadBounded(req.Body);
+    lock (IconCommit)
+    {
+        if (cfg.VersionConflict(req.Headers["X-Config-Version"]))
+            return Results.Json(new { error = ConfigStore.Conflict }, statusCode: StatusCodes.Status409Conflict);
+        var err = outputIcons.Save(req.ContentType, bytes, out var id);
+        return err is null ? Results.Ok(new { id }) : Results.BadRequest(new { error = err });
+    }
+});
 
 // Removes a shortcut's uploaded icon; it falls back to its auto-detected program icon, or the emoji.
 app.MapDelete("/api/settings/shortcut-icon", (string id, HttpRequest req, ConfigStore cfg, ShortcutIconUploads icons) =>

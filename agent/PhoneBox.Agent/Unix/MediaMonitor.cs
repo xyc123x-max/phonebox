@@ -88,6 +88,21 @@ public sealed class MediaMonitor : BackgroundService
     private long _lastReading = long.MinValue / 2;
     internal const long FreshForMs = 2_000;
     private readonly SemaphoreSlim _wake = new(0, 1);
+    // Linux: while something asks (Snapshot), one `playerctl --follow` reports changes and wakes the reader, which then
+    // reads every IdlePoll instead of every second. It stops once nothing asked for WantedForMs; one that could not start,
+    // or ended, is tried again after FollowRetryMs.
+    internal const long FollowRetryMs = 30_000;
+    /// <summary>
+    /// Starts the follower: lines to the first callback, the second once it ended; disposing the result stops it. Null
+    /// when it cannot start. Replaced in tests; by default <c>playerctl --follow</c> when the real tools read (Linux).
+    /// </summary>
+    internal Func<Action<string>, Action, IDisposable?>? Follow { get; set; }
+    private readonly Func<Action<string>, Action, IDisposable?>? _linuxFollow = LinuxFollow();
+    private ChangeWatch? _follow; // made on the first request once the loop runs (tests set Follow after construction)
+    private volatile bool _looping;
+    private string? _followWoke; // the line that last woke the reader, and when (only the follower's reader thread)
+    private long _followWokeAt;
+    private volatile bool _disposed;
 
     public MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config = null, MediaFavorites? favorites = null) : this(log, null, config, favorites) { }
 
@@ -103,17 +118,39 @@ public sealed class MediaMonitor : BackgroundService
     public AlbumArt? Art { get; private set; }
 
     /// <summary>
-    /// The last reading, without asking for the next one: the state frame every panel gets each second uses this,
+    /// The last reading (carried forward to now while a follower runs, see <see cref="AsOfNow"/>), without asking for
+    /// the next one: the state frame every panel gets each second uses this,
     /// so a panel on screen does not keep the reader at ActivePoll by itself. A widget that shows the media asks
     /// through Snapshot (GET /api/media) while it is on screen (#523).
     /// </summary>
-    public MediaSnapshot? Peek() => Hearted(_snap);
+    public MediaSnapshot? Peek() => Hearted(Reading());
 
     public MediaSnapshot? Snapshot()
     {
         var now = Environment.TickCount64;
-        if (IsIdle(Interlocked.Exchange(ref _lastRequest, now), now)) Wake();
-        return Hearted(_snap);
+        var wasIdle = IsIdle(Interlocked.Exchange(ref _lastRequest, now), now);
+        FollowWatch()?.Ask(); // first: the reading it wakes then knows a follower reports changes
+        if (wasIdle) Wake();
+        return Hearted(Reading());
+    }
+
+    // while a follower runs, the reading can be up to IdlePoll old; carried forward also once it stopped or ended, until
+    // the next reading replaces it, so the bar does not jump back meanwhile
+    private MediaSnapshot? Reading() =>
+        Volatile.Read(ref _follow) is not null ? AsOfNow(_snap, System.Diagnostics.Stopwatch.GetTimestamp()) : _snap;
+
+    /// <summary>
+    /// A playing reading carried forward to <paramref name="now"/> (Stopwatch ticks) once it is over a second old. The panel
+    /// adds the age it is sent only up to 5 s (a bogus age must not jump its bar), so a reading kept for 10 s while
+    /// <c>playerctl --follow</c> reports no change would move the bar back; the follower wakes the reader for a seek or a stall.
+    /// </summary>
+    internal static MediaSnapshot? AsOfNow(MediaSnapshot? s, long now)
+    {
+        if (s is not { Playing: true, SampledAt: not 0, DurMs: > 0 }) return s;
+        var ageMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(s.SampledAt, now).TotalMilliseconds;
+        if (ageMs < 1000) return s;
+        var pos = s.PosMs + (long)(ageMs * MediaTimeline.NormalizePlaybackRate(s.PlaybackRate));
+        return s with { PosMs = Math.Min(pos, s.DurMs), SampledAt = now };
     }
 
     /// <summary>Flips the heart of the song that plays; the panel reads the new state from the next snapshot.</summary>
@@ -159,21 +196,51 @@ public sealed class MediaMonitor : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        _looping = true; // a monitor that never runs (a unit test) starts no follower
         while (!ct.IsCancellationRequested)
         {
+            var failed = false;
             try { await Poll(ct: ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-            catch (Exception ex) { log.LogDebug("media: {Msg}", ex.Message); _shown = null; }
-            await _wake.WaitAsync(Idle ? IdlePollInterval : ActivePollInterval, ct);
+            catch (Exception ex) { log.LogDebug("media: {Msg}", ex.Message); _shown = null; failed = true; }
+            // while a follower reports changes, a reading every IdlePoll only covers what it did not report; without one
+            // (no playerctl, it failed or ended) the reader reads every second, as before, and so it does after a reading
+            // that failed (playerctl timed out): the follower already reported that change
+            var following = !failed && !_readFailed && Volatile.Read(ref _follow) is { Reporting: true };
+            await _wake.WaitAsync(Idle || following ? IdlePollInterval : ActivePollInterval, ct);
         }
     }
+
+    private ChangeWatch? FollowWatch()
+    {
+        if (Volatile.Read(ref _follow) is { } made) return made;
+        var start = Follow ?? (ReadPlatform is null ? _linuxFollow : null);
+        if (start is null || !_looping || _disposed) return null;
+        // an end reads every second again at once
+        var watch = new ChangeWatch(start, FollowLine, WantedForMs, FollowRetryMs, started: () => _followWoke = null, ended: Wake);
+        if (Interlocked.CompareExchange(ref _follow, watch, null) is { } other) return other;
+        if (_disposed) { watch.Dispose(); return null; } // stopped meanwhile
+        return watch;
+    }
+
+    private void FollowLine(string line)
+    {
+        var now = Environment.TickCount64;
+        if (!FollowLineChanged(_followWoke, _followWokeAt, line, now)) return;
+        _followWoke = line;
+        _followWokeAt = now;
+        Wake();
+    }
+
+    /// <summary>Whether a follower runs; for tests.</summary>
+    internal bool FollowRunning => Volatile.Read(ref _follow) is { Running: true };
 
     private async Task Poll(bool onlyIfStale = false, CancellationToken ct = default)
     {
         await _pollGate.WaitAsync(ct);
         // a control that waited here for the loop's own reading uses that one instead of starting the tools again
         if (onlyIfStale && !IsStale(Interlocked.Read(ref _lastReading), Environment.TickCount64)) { _pollGate.Release(); return; }
-        var before = _snap;
+        var before = Reading(); // carried forward while following: a reading 10 s later is not a seek
         // fresh from when the players were asked, not from when the artwork finished loading
         var asked = Environment.TickCount64;
         try
@@ -193,6 +260,7 @@ public sealed class MediaMonitor : BackgroundService
                 return;
             }
             if (_macArtKey.Length > 0) { _macArtKey = ""; _macArtEncoded = ""; _artUrl = "\0"; }
+            if (OperatingSystem.IsLinux()) art = SandboxedArtUrl(art, _readPlayer, PlayerRoot);
             var artKey = ArtKey(art);
             var trusted = OperatingSystem.IsLinux() && IsTrustedArtOrigin(art, _config?.Get().MediaArtworkOrigin);
             // a local server's artwork that could not be read (the server was restarting) is tried again after a wait
@@ -236,8 +304,8 @@ public sealed class MediaMonitor : BackgroundService
         // browser tab hid the music playing in another player, and play/pause went to the tab
         // kept whatever the exit code: playerctl prints the players it could read, then exits 1 when another one fails (a
         // player dropping off the bus, a hung tab); only complete lines count (PickPlayer)
-        var lines = Sh.RunKeepingOutput("playerctl", "--all-players", "metadata", "--format",
-            "{{playerInstance}}\t{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}\t{{playerName}}\t{{kde:pid}}");
+        var lines = Sh.RunKeepingOutput("playerctl", "--all-players", "metadata", "--format", PlayerctlFormat);
+        _readFailed = lines is null; // timed out or could not run; no player at all is an empty output
         if (PickPlayer(lines, _shown?.Player) is not { } f) { _readPlayer = null; return (null, ""); }
         _readPlayer = f[0];
         long Us(string s) => long.TryParse(s, out var v) ? v / 1000 : 0;
@@ -246,6 +314,44 @@ public sealed class MediaMonitor : BackgroundService
         {
             SourceId = LinuxSourceId(f, lines, ProcessComm),
         }, f[7]);
+    }
+
+    private const string PlayerctlFormat =
+        "{{playerInstance}}\t{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}\t{{playerName}}\t{{kde:pid}}";
+
+    /// <summary>
+    /// <c>playerctl --follow</c> in the reading's format, through the line reader of <see cref="DesktopNotifications"/>. It
+    /// prints a line when a player changes, and once a second for the playing one (its position): only a line that says
+    /// something new wakes the reader (<see cref="FollowLineChanged"/>).
+    /// </summary>
+    private static Func<Action<string>, Action, IDisposable?>? LinuxFollow() =>
+        OperatingSystem.IsLinux()
+            ? (line, ended) => Sh.Which("playerctl") is { } path // as ReadLinux: one installed later is found
+                ? DesktopNotifications.WatchLines(path, ["--all-players", "--follow", "metadata", "--format", PlayerctlFormat],
+                    line, ended, "PhoneBox media follow")
+                : null
+            : null;
+
+    /// <summary>
+    /// Whether a line of <c>playerctl --follow</c> says something <paramref name="before"/> (the line that last woke the
+    /// reader, at <paramref name="beforeAt"/>) did not: another player (it prints the last one that changed), another
+    /// status, track or artwork, an empty line (no player left), or a seek or stall: the position is off what playback
+    /// since then makes it by more than the 3 s margin of <see cref="StateSignal.MediaChanged"/>. Compared with the line
+    /// that last woke the reader, not the line before, so a player that stalls while it says it plays is still caught.
+    /// Without a length the panel shows no position, so it is not compared.
+    /// </summary>
+    internal static bool FollowLineChanged(string? before, long beforeAt, string line, long now)
+    {
+        if (before is null) return true;
+        var a = before.TrimEnd('\r').Split('\t');
+        var b = line.TrimEnd('\r').Split('\t');
+        if (a.Length != b.Length || b.Length < 9) return true;
+        for (var i = 0; i < b.Length; i++)
+            if (i != 5 && a[i] != b[i]) return true;
+        if (MprisLengthMs(b[6]) == 0) return false;
+        if (!long.TryParse(a[5], out var was) || !long.TryParse(b[5], out var isNow)) return a[5] != b[5];
+        var expectedMs = was / 1000 + (b[1] == "Playing" ? now - beforeAt : 0);
+        return Math.Abs(isNow / 1000 - expectedMs) > 3000;
     }
 
     // Browsers whose MPRIS player name is also the name their audio streams carry (application.name or the process)
@@ -279,6 +385,7 @@ public sealed class MediaMonitor : BackgroundService
     /// <summary>The MPRIS player just read (playerctl's instance name, such as "firefox.instance_1_119290"), published in
     /// <see cref="_shown"/> with its snapshot (only used under _pollGate).</summary>
     private string? _readPlayer;
+    private volatile bool _readFailed;
 
     /// <summary>
     /// The player to show from <c>playerctl --all-players metadata</c> (one tab-separated line per player, instance
@@ -554,9 +661,13 @@ public sealed class MediaMonitor : BackgroundService
             // name the track: keying on it reset the position and dropped the artwork each time playback was toggled.
             // Chrome does the same every second or two while a video plays (Chrome 158 on macOS 27: checked), at times
             // without the artwork in that update, so the cover was dropped and its artId moved on about once a second
-            // and the phone kept reloading it. The artist and album (with the title in sourceKey) still tell apart two
-            // tracks of the same name.
-            if (bundle is "com.spotify.client" or "com.google.Chrome" && uniqueId.Length == 0)
+            // and the phone kept reloading it. Deezer (8.0.10, Electron 38, on macOS 27: checked) publishes a new one about
+            // once a second, each first without the artwork. Arc (1.173.1) and Brave (1.101.63), which are built on
+            // Chromium like Chrome, publish one on every play and pause and again a moment after a track starts, each
+            // first without the artwork (Chromium 159, YouTube Music, on macOS 27: checked). The artist and album (with the
+            // title in sourceKey) still tell apart two tracks of the same name.
+            if (uniqueId.Length == 0 && bundle is "com.spotify.client" or "com.google.Chrome" or "com.deezer.deezer-desktop"
+                    or "company.thebrowser.Browser" or "com.brave.Browser")
                 itemId = Str("Artist", "artist") + "\n" + Str("Album", "album");
             var positionKey = sourceKey + "\n" + itemId;
             var now = sampledAt ?? DateTimeOffset.UtcNow;
@@ -591,7 +702,10 @@ public sealed class MediaMonitor : BackgroundService
                     _macPositionMs = MediaTimeline.AdvancePositionMs(_macPositionMs, (now - _macPositionAt).TotalMilliseconds, true, _macLastRate, durationMs);
                 _macLastRawPositionMs = rawPosition;
             }
-            else if (publishedAt is { } at2)
+            // Spotify and Music can publish ElapsedTime 0 for the whole track with a Timestamp that is not when that 0 was
+            // true (Spotify on macOS 26: checked, a Timestamp older than the track itself), so counting from it runs ahead
+            // of the song. Their own player position is asked for instead, as when there is no Timestamp at all.
+            else if (publishedAt is { } at2 && !(rawPosition == 0 && bundle is "com.spotify.client" or "com.apple.Music"))
             {
                 _macPositionMs = MediaTimeline.AdvancePositionMs(rawPosition, (now - at2).TotalMilliseconds, playing, playbackRate, durationMs);
                 _macLastRawPositionMs = rawPosition;
@@ -607,6 +721,8 @@ public sealed class MediaMonitor : BackgroundService
                     _macAnchorPlaying = playing;
                     _macAnchorAt = now; // also after a refusal: it is not asked again every second
                     if (AppPosition(bundle) is { } fromPlayer) { _macPositionMs = fromPlayer; _macLastRawPositionMs = rawPosition; }
+                    else if (publishedAt is { } at3) // the player refused: the Timestamp is the best there is
+                        _macPositionMs = MediaTimeline.AdvancePositionMs(rawPosition, (now - at3).TotalMilliseconds, playing, playbackRate, durationMs);
                 }
             }
             _macPositionAt = now;
@@ -990,6 +1106,46 @@ public sealed class MediaMonitor : BackgroundService
         return HasAllowedArtExtension(path) && File.Exists(path) ? path : null;
     }
 
+    /// <summary>
+    /// A sandboxed player's art file, as the agent can read it. A browser installed as a Snap has a /tmp of its own, so
+    /// the file:///tmp/... it names is not there for the agent (#1216); the same file is under the player's root,
+    /// /proc/PID/root, which the user can read. Only a name the allow-list already lets through
+    /// (<see cref="HasAllowedArtExtension"/>) is looked for there, and only when it is missing on this side. Tested with
+    /// Snap only: a Flatpak player is untested.
+    /// </summary>
+    internal static string SandboxedArtUrl(string url, string? player, Func<string, string?> rootOf)
+    {
+        if (player is null || !url.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.IsUnc) return url;
+        var path = Uri.UnescapeDataString(uri.AbsolutePath);
+        if (!IsAbsolutePosix(path) || !HasAllowedArtExtension(path) || File.Exists(path) || rootOf(player) is not { } root) return url;
+        return File.Exists(root + path) ? "file://" + root + uri.AbsolutePath : url;
+    }
+
+    /// <summary>The player whose root was last looked up, that root, and when (TickCount64), so D-Bus is asked at most once
+    /// a minute per player.</summary>
+    private (string Player, string? Root, long At) _playerRoot = ("", null, 0);
+
+    /// <summary>
+    /// /proc/PID/root of the process that owns the player's MPRIS bus name, as the bus itself reports it (a name such as
+    /// "chromium.instance1234" is the player's own choice). Null when that can't be read; when a later lookup fails, the
+    /// previous root while it is still there.
+    /// </summary>
+    private string? PlayerRoot(string player)
+    {
+        // looked up again a minute later: the lookup failed, the player restarted, or its name went to another process
+        if (_playerRoot.Player != player || Environment.TickCount64 - _playerRoot.At >= 60_000)
+        {
+            var reply = Sh.Run("busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "GetConnectionUnixProcessID", "s", "org.mpris.MediaPlayer2." + player)?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            // a lookup that failed (busctl failed or timed out) keeps the player's root while that process is still there
+            var kept = _playerRoot.Player == player && _playerRoot.Root is { } old && Directory.Exists(old) ? old : null;
+            _playerRoot = (player, reply is ["u", var pid] && int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0
+                ? $"/proc/{id}/root" : kept, Environment.TickCount64);
+        }
+        return _playerRoot.Root;
+    }
+
     internal static bool IsTrustedArtOrigin(string url, string? origin) =>
         origin is not null && Uri.TryCreate(url, UriKind.Absolute, out var uri)
         && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0
@@ -1125,12 +1281,14 @@ public sealed class MediaMonitor : BackgroundService
     public override async Task StopAsync(CancellationToken ct)
     {
         try { await base.StopAsync(ct); }
-        finally { await _macMedia.DisposeAsync(); }
+        finally { _disposed = true; Volatile.Read(ref _follow)?.Dispose(); await _macMedia.DisposeAsync(); }
     }
 
     public override void Dispose()
     {
         _macMedia.Updated -= Wake;
+        _disposed = true;
+        Volatile.Read(ref _follow)?.Dispose();
         _macMedia.Dispose();
         base.Dispose();
     }

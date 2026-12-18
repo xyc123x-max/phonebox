@@ -12,6 +12,7 @@
   --gpu: #84cc16;
   --ram: #a78bfa;
   --swap: #f472b6;
+  --disk: #94a3b8;
   --net: #f59e0b;
   --up: #60a5fa;
   --ok: #22c55e;
@@ -38,6 +39,18 @@ body[data-theme="midnight"] { --bg: #060a17; --card-rgb: 120, 150, 255; --card-a
 body[data-theme="warm"] { --bg: #0e0907; --card-rgb: 255, 196, 150; --card-alpha: .06; --card-hi: rgba(255, 196, 150, 0.1); --line: rgba(255, 196, 150, 0.1); --text: #f6ede5; --muted: #a8968a; --dim: #6f6259; }
 body[data-theme="graphite"] { --bg: #16181c; --card-alpha: .06; --card-hi: rgba(255, 255, 255, 0.09); --line: rgba(255, 255, 255, 0.1); }
 body[data-theme="graphite"]::before { opacity: .45; }
+/* quiet themes (#1897 E): flat surfaces, muted accents, no glow behind the pages, restrained corners. Paper is a light
+   palette: it is drawn as the White theme (data-theme="white", so every White rule applies) with its own colours on
+   body[data-palette="paper"], further down. Text stays at least 4.5:1 on the surfaces (tested in quiet-themes.spec.js). */
+/* Settings › Display › Font: the panel's typeface, set by main.js on <html>. Each stack is made of fonts the phone
+   already has; System keeps the stack above. An uploaded font (Custom font) still wins for a widget that chooses it. */
+:root[data-font-style="rounded"] { --panel-font: "SF Pro Rounded", "sans-serif-rounded", Quicksand, Nunito, "Trebuchet MS", Roboto, system-ui, sans-serif; }
+:root[data-font-style="serif"] { --panel-font: "Noto Serif", Georgia, "Times New Roman", serif; }
+:root[data-font-style="mono"] { --panel-font: "Roboto Mono", "Droid Sans Mono", Menlo, Consolas, "Cascadia Mono", monospace; }
+body[data-theme="umber"] { --bg: #1b1815; --card-rgb: 255, 240, 220; --card-alpha: .05; --card-hi: rgba(255, 240, 220, 0.08); --line: rgba(255, 240, 220, 0.12); --text: #ece5dc; --muted: #ab9f92; --dim: #a39789; }
+body[data-theme="slate"] { --bg: #151a21; --card-rgb: 190, 210, 235; --card-alpha: .055; --card-hi: rgba(190, 210, 235, 0.09); --line: rgba(190, 210, 235, 0.13); --text: #e2e8f0; --muted: #98a6b8; --dim: #8fa0b5; }
+body[data-theme="umber"]::before, body[data-theme="slate"]::before, body[data-palette="paper"]::before { display: none; }
+body[data-theme="umber"] .card, body[data-theme="slate"] .card, body[data-palette="paper"] .card { border-radius: 10px; }
 #dots i.on { background: color-mix(in srgb, var(--accent, #fff) 55%, white); }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -49,7 +62,7 @@ html, body {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font-family: Roboto, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--panel-font, Roboto, "Segoe UI", system-ui, sans-serif);
   font-variant-numeric: tabular-nums;
   -webkit-user-select: none;
   user-select: none;
@@ -73,28 +86,40 @@ body::before {
    zoom would enlarge the blur too, so the blur is divided by it */
 #wallpaper {
   position: fixed;
-  inset: calc(-2 * var(--wp-blur, 0px));
+  top: calc(-2 * var(--wp-blur, 0px)); right: calc(-2 * var(--wp-blur, 0px)); bottom: calc(-2 * var(--wp-blur, 0px)); left: calc(-2 * var(--wp-blur, 0px));
   background: var(--wp-crop, 50% 50%) / cover no-repeat;
   transform: scale(var(--wp-zoom, 1));
   transform-origin: var(--wp-crop, 50% 50%);
   filter: blur(calc(var(--wp-blur, 0px) / var(--wp-zoom, 1)));
   pointer-events: none;
 }
-#wallpaper::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, var(--wp-dim, .45)); }
+#wallpaper::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: rgba(0, 0, 0, var(--wp-dim, .45)); }
 /* the ambient glow would sit under the picture: the album-art tint is not drawn while there is a wallpaper */
 body.has-wallpaper::before { display: none; }
 
+/* the album art tint at Vivid and Immersive (#1802, main.js): first in <body> at z-index 0, so the body's own background
+   is under it and the wallpaper, a page's photo and the grids (z-index 1) are over it. Two layers crossfade on opacity: no
+   blur, nothing moves once a fade is done, and with Reduce motion, e-ink or the night screen a change is not faded at all.
+   The faint glow is hidden while they show: it would lift the colours past the contrast bound main.js keeps them under. */
+.album-tint { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 0; pointer-events: none; }
+.album-tint .at-layer { position: absolute; top: 0; right: 0; bottom: 0; left: 0; opacity: 0; transition: opacity 1.2s ease; }
+.album-tint .at-layer.on { opacity: 1; }
+body::before { transition: background 1.2s ease, opacity 1.2s ease; }
+body.album-tint-on::before { opacity: 0; }
+body.e-ink .album-tint .at-layer, body.night .album-tint .at-layer, body.e-ink::before, body.night::before { transition: none; }
+@media (prefers-reduced-motion: reduce) { .album-tint .at-layer, body::before { transition: none; } }
+
 /* a page's photo background (Settings › Pages): one dimmed picture from the Photo frame's folder behind a page's
    widgets; the two layers crossfade like the Photo frame widget, and the grid paints above them */
-.page-bg { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
+.page-bg { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 0; overflow: hidden; }
 /* --pb-blur (0-20 px) softens the picture; the picture reaches past the page by twice the blur, like the wallpaper,
    so the blurred edges stay out of sight (.page-bg clips them). --pb-crop and --pb-zoom are the crop of a page's own
    picture; the zoom would enlarge the blur too, so the blur is divided by it */
-.page-bg-img { position: absolute; inset: calc(-2 * var(--pb-blur, 0px)); width: calc(100% + 4 * var(--pb-blur, 0px)); height: calc(100% + 4 * var(--pb-blur, 0px));
+.page-bg-img { position: absolute; top: calc(-2 * var(--pb-blur, 0px)); right: calc(-2 * var(--pb-blur, 0px)); bottom: calc(-2 * var(--pb-blur, 0px)); left: calc(-2 * var(--pb-blur, 0px)); width: calc(100% + 4 * var(--pb-blur, 0px)); height: calc(100% + 4 * var(--pb-blur, 0px));
   object-fit: cover; object-position: var(--pb-crop, 50% 50%); transform: scale(var(--pb-zoom, 1)); transform-origin: var(--pb-crop, 50% 50%);
   opacity: 0; transition: opacity 1s ease; filter: blur(calc(var(--pb-blur, 0px) / var(--pb-zoom, 1))); }
 .page-bg-img.on { opacity: 1; }
-.page-bg-dim { position: absolute; inset: 0; background: rgba(0, 0, 0, var(--pb-dim, .45)); }
+.page-bg-dim { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: rgba(0, 0, 0, var(--pb-dim, .45)); }
 .grid { position: relative; z-index: 1; }
 
 button { font: inherit; color: inherit; background: none; border: 0; }
@@ -116,6 +141,8 @@ button { font: inherit; color: inherit; background: none; border: 0; }
 }
 #pager::-webkit-scrollbar { display: none; }
 #pager { transition: opacity .32s ease, filter .32s ease; }
+/* Page turns by swiping off (#1875): the pager keeps only up-and-down pans, so a sideways slide never scrolls it */
+body.no-page-swipe #pager { touch-action: pan-y; }
 #pager.fade { opacity: 0; filter: blur(8px); }
 .page {
   flex: 0 0 100vw;
@@ -136,6 +163,12 @@ button { font: inherit; color: inherit; background: none; border: 0; }
 }
 /* Widget coordinates are saved from the left edge in both the panel and the editor. */
 /* The pager scrolls by positive offsets (page i at i × width), so it stays left to right as well. */
+/* A sub page (opened by a key) lies over the pager at its full size, so its widgets measure as they do on any page. */
+.page.sub-page { position: absolute; top: 0; left: 0; width: 100%; scroll-snap-align: none; }
+.page.sub-page:not(.sub-on), #pager.sub-open > .page:not(.sub-on) {
+  visibility: hidden; opacity: 0; pointer-events: none; /* opacity: a camera picture sets its own visibility */
+}
+#pager.sub-open { overflow-x: hidden; }
 [dir="rtl"] #pager { direction: ltr; }
 [dir="rtl"] #pager > .page { direction: rtl; }
 [dir="rtl"] .grid, [dir="rtl"] .ov-map { direction: ltr; }
@@ -170,7 +203,26 @@ button { font: inherit; color: inherit; background: none; border: 0; }
 #dots .dot:focus-visible i { box-shadow: 0 0 0 1.5px var(--accent, #fff); }
 #dots .dot.aim i { background: rgba(255, 255, 255, 0.9); transform: scale(1.5); }
 #dots i { transition: width .25s, background .25s, transform .15s; }
-body.dots-hidden #dots { display: none; }
+body.dots-hidden:not(.on-sub-page) #dots { display: none; }
+/* on a sub page the way back takes the place of the dots, also when the dots are turned off; a page bar that is always
+   shown keeps its pages beside it */
+.sub-back {
+  display: none; align-items: center; gap: 3px; flex: none; height: 30px; padding: 0 14px 0 9px; margin: 3px 0;
+  border: 1px solid var(--line); border-radius: 999px; background: rgba(14, 17, 22, 0.94); color: var(--text);
+  font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; touch-action: manipulation;
+}
+.sub-back svg { width: 14px; height: 14px; fill: currentColor; pointer-events: none; }
+.sub-back:focus-visible { outline: none; box-shadow: 0 0 0 1.5px var(--accent, #fff); }
+body.on-sub-page .sub-back { display: inline-flex; }
+body.on-sub-page:not(.pagebar-docked) #dots > :not(.sub-back) { display: none; }
+#dots.pagebar .sub-back { height: 40px; margin: 0; border-radius: 12px; }
+#dots.dots-vertical .sub-back { width: 30px; padding: 0; margin: 0 3px; justify-content: center; }
+#dots.dots-vertical .sub-back span { display: none; }
+/* room for it, on the edge where it stands; a page padding of your own (appearance.js) reads the same --sub-clear-* */
+body:not(.pagebar-docked):not(.controls-top):not(.controls-left):not(.controls-right) .page.sub-page { --sub-clear-bottom: 40px; padding-bottom: max(var(--sub-clear-bottom), var(--shift-clear-bottom, 0px)); }
+body.controls-top:not(.pagebar-docked):not(.controls-left):not(.controls-right) .page.sub-page { --sub-clear-top: 40px; padding-top: max(var(--sub-clear-top), var(--shift-clear-top, 0px)); }
+body.controls-left:not(.pagebar-docked):not(.controls-top) .page.sub-page { --sub-clear-left: calc(env(safe-area-inset-left) + 40px); padding-left: max(var(--sub-clear-left), var(--shift-clear-left, 0px)); }
+body.controls-right:not(.pagebar-docked):not(.controls-top) .page.sub-page { --sub-clear-right: calc(env(safe-area-inset-right) + 40px); padding-right: max(var(--sub-clear-right), var(--shift-clear-right, 0px)); }
 /* the page bar (Settings › Display › Page navigation): the same buttons with the page's icon and name */
 #dots .dot-ic, #dots .dot-nm { display: none; }
 #dots.pagebar {
@@ -454,8 +506,14 @@ body.night #navCard, body.night #navChip { display: none; }
 /* Keep the time in reading order while the date and labels inherit the interface direction. */
 [dir="rtl"] .clock, [dir="rtl"] #nClock { direction: ltr; unicode-bidi: isolate; }
 @supports (font-size: 1cqh) {
-  .clock { font-size: min(calc(var(--tf, .6) * 100cqh), 30cqw); }
-  [dir="rtl"] .clock { font-size: min(calc(var(--tf, .6) * 100cqh), 25cqw); }
+  .clock { font-size: min(calc(var(--tf, .6) * 100cqh), var(--clock-cap, 30cqw)); }
+  [dir="rtl"] .clock { --clock-cap: 25cqw; }
+  /* A Font choice can have wider digits than the clock's: the whole time, with its seconds and AM/PM, must still fit the
+     widget at the cap, so it uses a smaller one (System keeps 30cqw). The Terminal theme is the one where a widget's own
+     font or a custom font reaches the clock, so only there do those use it too. */
+  :root[data-font-style="rounded"] .clock, :root[data-font-style="serif"] .clock, :root[data-font-style="mono"] .clock,
+  html[data-theme="terminal"] .w.has-widget-font .clock,
+  html[data-theme="terminal"][data-custom-font] .w.has-custom-font .clock { --clock-cap: 24cqw; }
 }
 .clock .colon { opacity: .55; margin: 0 .01em; }
 .clock .colon.dim { opacity: .2; }
@@ -526,20 +584,32 @@ body.night #navCard, body.night #navChip { display: none; }
 .art-wrap img.on + .art-ph { opacity: 0; }
 .m-text { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
 .m-app { display: flex; align-items: center; gap: 5px; font-size: clamp(9px, 4.5cqh, 13px); letter-spacing: .12em; text-transform: uppercase; color: rgb(var(--ambient)); font-weight: 600; }
-.m-swap { position: absolute; top: clamp(6px, 3cqh, 12px); inset-inline-end: clamp(8px, 2.5cqw, 14px); z-index: 1; display: inline-flex; font-size: 12px; padding: 2px; gap: 2px; border: 1px solid rgba(var(--ambient), .45); border-radius: 999px; background: rgba(255,255,255,.06); color: rgb(var(--ambient)); cursor: pointer; }
+.m-head-actions { position: absolute; top: clamp(6px, 3cqh, 12px); right: clamp(8px, 2.5cqw, 14px); z-index: 2; display: inline-flex; align-items: center; gap: 6px; }
+[dir="rtl"] .m-head-actions { right: auto; left: clamp(8px, 2.5cqw, 14px); }
+.m-phone-players { display: inline-flex; align-items: center; gap: 4px; padding: 2px 3px; border-radius: 999px; background: rgba(255,255,255,.06); border: 1px solid rgba(var(--ambient), .28); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.m-phone-players[hidden] { display: none; }
+.m-phone-players.reordering { touch-action: none; border-color: rgba(var(--ambient), .7); background: rgba(255,255,255,.12); }
+.m-pbtn { position: relative; width: 24px; height: 24px; padding: 0; border-radius: 999px; border: 1.5px solid transparent; background: rgba(255,255,255,.08); color: var(--text); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: .55; transition: opacity .15s, border-color .15s, transform .12s; overflow: hidden; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.m-pbtn:active { transform: scale(.92); }
+.m-pbtn.active { opacity: 1; border-color: rgb(var(--ambient)); box-shadow: 0 0 0 1px rgba(var(--ambient), .35); }
+.m-pbtn.dragging { opacity: 1; transform: scale(1.18); z-index: 2; border-color: rgb(var(--ambient)); box-shadow: 0 3px 10px rgba(0,0,0,.5); cursor: grabbing; }
+.m-pbtn.playing::after { content: ''; position: absolute; right: 1px; bottom: 1px; width: 6px; height: 6px; border-radius: 999px; background: rgb(var(--ambient)); box-shadow: 0 0 0 1px rgba(0,0,0,.65); }
+.m-pbtn-img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 999px; pointer-events: none; -webkit-user-drag: none; }
+.m-pbtn-txt { font-size: 11px; font-weight: 700; line-height: 1; }
+.art-wrap.art-openable { cursor: pointer; }
+.m-swap { display: inline-flex; font-size: 12px; padding: 2px; gap: 2px; border: 1px solid rgba(var(--ambient), .45); border-radius: 999px; background: rgba(255,255,255,.06); color: rgb(var(--ambient)); cursor: pointer; }
 .m-swap[hidden] { display: none; }
 .m-swap svg { width: 1.5em; height: 1.5em; padding: .25em; border-radius: 999px; fill: currentColor; opacity: .55; box-sizing: content-box; }
 .m-swap .sw-pc { background: rgb(var(--ambient)); color: #000; opacity: 1; }
 .m-swap.phone .sw-pc { background: none; color: inherit; opacity: .55; }
 .m-swap.phone .sw-ph { background: rgb(var(--ambient)); color: #000; opacity: 1; }
 /* the heart: gray while the song is not on the list, the accent red once it is (the agent keeps the list, see basic.js) */
-.m-like { position: absolute; top: clamp(6px, 3cqh, 12px); inset-inline-end: clamp(8px, 2.5cqw, 14px); z-index: 1; display: grid; place-items: center; width: clamp(30px, 8cqh, 40px); height: clamp(30px, 8cqh, 40px); padding: 0; border: 0; background: none; color: var(--muted); opacity: .55; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color .16s, opacity .16s, transform .12s; }
+.m-like { display: inline-flex; align-items: center; justify-content: center; width: clamp(26px, 7cqh, 34px); height: clamp(26px, 7cqh, 34px); padding: 0; border: 0; background: none; color: var(--muted); opacity: .55; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color .16s, opacity .16s, transform .12s; flex: 0 0 auto; }
 .m-like[hidden] { display: none; }
 .m-like svg { width: 68%; height: 68%; fill: currentColor; }
 .m-like:active { transform: scale(.86); }
 .m-like.on { color: #ff3b5c; opacity: 1; }
 .m-like.on svg { filter: drop-shadow(0 0 5px rgba(255, 59, 92, .45)); }
-.m-swap:not([hidden]) ~ .m-like { inset-inline-end: calc(clamp(8px, 2.5cqw, 14px) + 3.2em); } /* clear of the two-sided switch */
 .m-source-icon { display: inline-flex; flex: 0 0 auto; }
 .m-source-icon:empty { display: none; }
 .m-source-icon svg { width: 1.25em; height: 1.25em; display: block; }
@@ -582,9 +652,16 @@ body.night #navCard, body.night #navChip { display: none; }
 .w-media.media-centered :is(.m-top, .m-controls) { justify-content: center; }
 .w-media.media-centered .m-progress { align-self: center; width: 70%; min-width: min(100%, 240px); }
 .w-media.media-centered .vol { flex: 0 1 40%; }
+.w-media.media-no-volume .vol { display: none; }
+.w-media.media-no-volume .m-controls { justify-content: center; } /* the buttons alone sit in the middle, not at one end */
 .vol-val { font-size: 11px; color: var(--muted); width: 22px; text-align: right; }
 /* the slider is reached through a cover that waits for a held press (#881), so a swipe across it turns the page */
 .vol-slide { position: relative; flex: 1; display: flex; align-items: center; min-width: 0; }
+.m-skips { display: flex; gap: 4px; justify-content: center; margin-top: 2px; }
+.m-skip { flex: 0 0 auto; min-width: 44px; padding: 4px 8px; border-radius: 999px; border: 1px solid #ffffff20; background: #ffffff0d; color: inherit; font: inherit; font-size: 11px; cursor: pointer; touch-action: manipulation; }
+.m-skip:active { background: var(--accent,#60a5fa); color: #111827; }
+.m-skip:disabled { opacity: .35; cursor: default; }
+.m-lyric { text-align: center; color: var(--muted); font-size: 12px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vol-slide .volr { pointer-events: none; }
 .vol-guard { position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; touch-action: pan-x pan-y; cursor: pointer; }
 .volume-unavailable .vol-guard { pointer-events: none; }
@@ -601,7 +678,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px;
 .offline-msg b { font-size: 15px; color: var(--text); font-weight: 600; }
 body.offline .offline-msg { display: flex; }
 body.offline .w-media.phone-song .offline-msg { display: none; }
-@container (max-height: 150px) { .w-media .m-progress { display: none; } }
+@container (max-height: 150px) { .w-media .m-progress { display: none; } .w-media .m-skips { display: none; } .w-media .m-lyric { display: none; } }
 @container (max-height: 110px) { .w-media .m-top { display: none; } .w-media { justify-content: center; } }
 /* These widths are the widget's content box, so its inner padding counts against them. The transport buttons take
    150px and the volume row 68px plus the slider: a narrow widget drops the number first and keeps a 32px slider (#858). */
@@ -627,6 +704,8 @@ body.offline .w-media.phone-song .offline-msg { display: none; }
 .t-val small { font-size: clamp(10px, 14cqh, 15px); color: var(--muted); margin-left: 2px; }
 .t-sub { position: relative; font-size: clamp(9.5px, 13cqh, 13px); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @container (max-height: 60px) { .w-stat .t-sub { display: none; } }
+.stat-named .t-label { overflow: hidden; text-overflow: ellipsis; }
+@container (max-height: 74px) { .w-stat .t-sub2 { display: none; } }
 @container (max-height: 60px) {
   /* The RAM capacity line is the only place that shows the amount used. */
   .stat-ram :is(.t-label, .t-val) { display: inline-block; line-height: 1; }
@@ -688,6 +767,11 @@ body.offline .w-media.phone-song .offline-msg { display: none; }
 /* ---------- AI quotas ---------- */
 .w-quotas { background: none; border: 0; }
 .q-grid { height: 100%; display: flex; gap: 10px; }
+/* The List layout: every card in one list that scrolls. The cards keep their own height, so the rings inside them are
+   drawn by the card and not by the widget, and the list grows instead of turning pages. */
+.q-list { height: 100%; overflow-x: hidden; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; touch-action: pan-x pan-y; }
+.q-list > .q-card { flex: 0 0 auto; height: 200px; }
+.q-list > .q-card.q-card-compact { height: 262px; }
 .q-card {
   position: relative; display: flex; flex-direction: column; padding: 10px 14px; min-width: 0; min-height: 0; overflow: hidden;
   border: 1px solid var(--line); border-radius: 18px;
@@ -961,9 +1045,23 @@ html.beat-3 .sess.busy .st, html.beat-4 .sess.shell .st, html.beat-2 .sess.waiti
   }
   .key.toggle, .key.k-cover { border: 1px solid rgba(255, 255, 255, .14); }
   .key.toggle:not(.k-cover) { background: rgba(255, 255, 255, .05); }
+  .key.k-tile:not(.toggle)::before { display: none; }
 }
 .key .k-icon { font-size: clamp(16px, 7cqmin, 30px); line-height: 1; }
 .key .k-icon.k-icon-img img { display: block; width: 24px; height: 24px; width: clamp(16px, 7cqmin, 30px); height: clamp(16px, 7cqmin, 30px); object-fit: contain; border-radius: 6px; }
+/* Icon style "tile" (settings > Shortcuts > Icon style): the key's line icon on a rounded tile in the key's colour. The
+   tile is as big as the icon box (em), the glyph takes 58% of it; the key itself goes neutral so the colour is on the tile
+   only. Sized keys (k-isz-*) and Big buttons set .k-icon's font-size later and so size the tile. --k-fg is white or near
+   black, whichever reads on the colour (PhoneBoxTileFg). No per-frame work: a gradient and a shadow. */
+.key.k-tile { background: linear-gradient(160deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .02)); border-color: rgba(255, 255, 255, .1); }
+.key.k-tile .k-icon { font-size: 28px; font-size: clamp(26px, 11cqmin, 44px); }
+.k-tilebg {
+  display: inline-flex; align-items: center; justify-content: center; width: 1em; height: 1em; border-radius: 28%;
+  background: var(--k); color: var(--k-fg, #fff);
+  background: linear-gradient(150deg, color-mix(in srgb, var(--k) 86%, #fff), color-mix(in srgb, var(--k) 78%, #000));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 1px 3px rgba(0, 0, 0, .35);
+}
+.k-tilebg .ico { width: 58%; height: 58%; margin: 0; vertical-align: 0; }
 .key .k-label { font-size: clamp(10px, 3.6cqmin, 14px); font-weight: 500; color: #e5e9ef; max-width: 92%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .w-button .key .k-icon { font-size: min(40cqh, 30cqw); }
 .w-button .key .k-icon.k-icon-img img { width: 40px; height: 40px; width: min(40cqh, 30cqw); height: min(40cqh, 30cqw); }
@@ -1067,7 +1165,7 @@ html.beat-3 .sess.busy .st, html.beat-4 .sess.shell .st, html.beat-2 .sess.waiti
 .w-focushistory .fh-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .w-focushistory .fh-total { flex-shrink: 0; margin-inline-start: auto; color: var(--text); letter-spacing: 0; text-transform: none; font-weight: 600; }
 .fh-line { position: relative; flex: 1; min-height: 0; color: var(--q); cursor: pointer; }
-.fh-plot { position: absolute; inset: 0; }
+.fh-plot { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
 .fh-line svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .fh-guide { position: absolute; top: 0; bottom: -4px; width: 1px; background: var(--muted); opacity: .7; pointer-events: none; }
 .fh-tip { position: absolute; top: 0; transform: translateX(-50%); padding: 2px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; }
@@ -1172,11 +1270,28 @@ html.beat-3 .sess.busy .st, html.beat-4 .sess.shell .st, html.beat-2 .sess.waiti
 .pl-l { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pl-v { color: var(--lc, var(--muted)); white-space: nowrap; font-weight: 600; }
 .w-inbox { padding: 9px 12px; display: flex; flex-direction: column; }
-.ib-i { padding: 5px 9px; border-radius: 9px; background: rgba(255, 255, 255, .035); border-inline-start: 3px solid var(--lc); }
+.inbox { overflow-x: hidden; }
+.ib-wrap { position: relative; touch-action: pan-y; transition: transform .2s ease-out, opacity .2s ease-out; }
+.ib-wrap.dragging { transition: none; user-select: none; -webkit-user-select: none; }
+.ib-i { position: relative; padding: 5px 30px 5px 9px; border-radius: 9px; background: rgba(255, 255, 255, .035); border-inline-start: 3px solid var(--lc); touch-action: pan-y; outline: none; }
+.ib-x { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); width: 22px; height: 22px; padding: 0; border: none; border-radius: 50%; background: rgba(255, 255, 255, .08); color: var(--muted); font: inherit; font-size: 15px; line-height: 22px; text-align: center; cursor: pointer; opacity: 0; touch-action: pan-y; transition: opacity .15s ease-out; }
+.ib-wrap:hover .ib-x, .ib-wrap:focus-within .ib-x { opacity: 1; }
+/* its own rule: Chromium < 86 drops a rule it cannot parse, and that must not take the hover reveal with it */
+.ib-x:focus-visible { opacity: 1; outline: 2px solid var(--lc); outline-offset: 1px; }
+@media (hover: none) { .ib-x { opacity: .75; } }
+[dir="rtl"] .ib-x { right: auto; left: 4px; }
+[dir="rtl"] .ib-i { padding: 5px 9px 5px 30px; }
+.ib-i:focus-visible { outline: 2px solid var(--lc); outline-offset: 1px; }
 .ib-h { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; }
 .ib-h b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ib-h span { font-size: 10.5px; color: var(--dim); white-space: nowrap; }
-.ib-t { font-size: 11.5px; color: var(--muted); }
+.ib-t { font-size: 11.5px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.ib-i.open .ib-t { display: block; overflow: visible; }
+.ib-i.ib-only.open .ib-h b { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .ib-wrap, .ib-x { transition: none; } }
+/* the small picture a computer notification came with (an app's icon or the sender's photo) */
+.n-pic { width: 16px; height: 16px; border-radius: 4px; object-fit: cover; vertical-align: -3px; margin-inline-end: 6px; }
+.n-pic.toast-pic { width: 20px; height: 20px; border-radius: 5px; vertical-align: -5px; }
 
 /* ---------- analog clock ---------- */
 .w-analog { display: flex; flex-direction: column; align-items: center; justify-content: center; }
@@ -1300,6 +1415,9 @@ html.beat-3 .sess.busy .st, html.beat-4 .sess.shell .st, html.beat-2 .sess.waiti
 .cam-cap { position: absolute; left: 8px; bottom: 6px; padding: 2px 8px; border-radius: 6px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 12px; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pf-note { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 12px; }
 .html-frame { width: 100%; height: 100%; border: 0; display: block; background: transparent; }
+/* a plugin widget (#40): its frame fills the card, and the start-up self-test frame is one invisible pixel (old Chromium: no shorthand for the offsets) */
+.w-plugin { overflow: hidden; }
+.plugin-selftest { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
 .w-batteries { padding: 6px 12px; display: flex; flex-direction: column; gap: 4px; }
 .w-batteries .w-title { color: #4ade80; }
 .bt-list { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; touch-action: pan-x pan-y; overscroll-behavior-y: contain; scrollbar-width: thin; display: flex; flex-direction: column; justify-content: space-evenly; gap: 2px; }
@@ -1530,7 +1648,8 @@ html.beat-4 .obs-pill.on .obs-led { box-shadow: 0 0 34px rgba(239, 68, 68, .9); 
 .dcf-call.sel .dcf-disc { background: #5865f2; }
 .dcf-call.live .dcf-disc { background: #f23f43; }
 .dcf-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #f23f43; }
-.dcf-call > .dcf-dot { position: absolute; top: 0; inset-inline-end: 4px; width: 16px; height: 16px; box-shadow: 0 0 0 3px #1a1c22; }
+.dcf-call > .dcf-dot { position: absolute; top: 0; right: 4px; width: 16px; height: 16px; box-shadow: 0 0 0 3px #1a1c22; }
+[dir="rtl"] .dcf-call > .dcf-dot { right: auto; left: 4px; }
 .dcf-badge { text-transform: uppercase; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 6px; background: #f23f43; color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .08em; white-space: nowrap; }
 .dcf-label { display: inline-flex; align-items: center; gap: 8px; }
 .dcf-hint b { color: var(--text); }
@@ -1652,7 +1771,8 @@ html.beat-4 .obs-pill.on .obs-led { box-shadow: 0 0 34px rgba(239, 68, 68, .9); 
 .dcb-sub { font-size: 13px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dcb-btn { position: relative; }
 .dcb-btn.share.live { background: #f23f43; }
-.dcb-dot { position: absolute; top: 2px; inset-inline-end: 2px; width: 12px; height: 12px; border-radius: 50%; background: #f23f43; box-shadow: 0 0 0 2px var(--dcb-ring); }
+.dcb-dot { position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%; background: #f23f43; box-shadow: 0 0 0 2px var(--dcb-ring); }
+[dir="rtl"] .dcb-dot { right: auto; left: 2px; }
 /* less room: Sound goes first, then Chat, then Stop (Mic and Leave stay) */
 @container (max-width: 640px) { .dcb-btns.n5 .dcb-btn.deafen { display: none; } }
 @container (max-width: 560px) { .dcb-btns.n4 .dcb-btn.deafen, .dcb-btns.n5 .dcb-btn.chat { display: none; } .dcb-sub { display: none; } }
@@ -1908,7 +2028,7 @@ html.beat-4 .obs-pill.on .obs-led { box-shadow: 0 0 34px rgba(239, 68, 68, .9); 
 .bb-cam { position: relative; flex: 1 1 0; min-height: 36px; border-radius: 10px; overflow: hidden; background: rgba(255, 255, 255, .05); }
 .bb-cam-img { width: 100%; height: 100%; object-fit: cover; display: none; }
 .bb-cam-img.on { display: block; }
-.bb-cam-note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 6px; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
+.bb-cam-note { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 6px; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
 .bb-cam-note[hidden] { display: none; }
 .w-slack { padding: 9px 12px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
 .sl-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; font-size: 13px; }
@@ -1994,15 +2114,15 @@ html.beat-4 .obs-pill.on .obs-led { box-shadow: 0 0 34px rgba(239, 68, 68, .9); 
 .ag-list > *, .dk-list > * { flex-shrink: 0; }
 .ag-day { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
 .ag-day:first-child { margin-top: 0; }
-.ag-row { position: relative; display: grid; grid-template-columns: 8px 54px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; font-size: 14px; overflow: hidden; }
+.ag-row { position: relative; display: grid; grid-template-columns: 8px fit-content(40%) minmax(0, 1fr) fit-content(30%); align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; font-size: 14px; overflow: hidden; }
 .ag-row.now { background: color-mix(in srgb, var(--c) 18%, transparent); }
 .ag-row.now::after { content: ''; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--p, 0) * 100%); background: var(--c); }
 [dir="rtl"] .ag-row.now::after { left: auto; right: 0; }
 .ag-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
-.ag-time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.ag-time { min-width: 54px; overflow-wrap: anywhere; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
 .ag-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ag-title small { color: var(--muted); font-size: 12px; }
-.ag-when { color: var(--c); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.ag-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .w-agenda.small { justify-content: center; gap: 2px; border-inline-start: 4px solid var(--c, #60a5fa); }
 .ag-big-s { font-size: clamp(11px, 16cqh, 15px); color: var(--c, #60a5fa); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ag-big-t { font-size: clamp(14px, 26cqh, 26px); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2107,6 +2227,10 @@ button.tb-row { cursor: pointer; }
 .ml-err > .ml-count { color: var(--err); font-size: 11px; font-weight: 600; }
 .ml-folder { padding-inline-start: 12px; font-size: 12px; }
 .w-mail.ml-has-new .w-sub { color: var(--accent); font-weight: 600; }
+body[data-theme="white"] :is(.ml-new > .ml-count, .w-mail.ml-has-new .w-sub) { color: #0f766e; }
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  body[data-theme="white"] :is(.ml-new > .ml-count, .w-mail.ml-has-new .w-sub) { color: color-mix(in srgb, var(--accent) 55%, #000); }
+}
 @container (max-height: 90px) { .w-mail .ml-folder { display: none; } .w-mail .ml-list { gap: 2px; } }
 /* Website status: one row per site, a coloured dot, the name and the code or the response time */
 .w-websites { padding: 9px 12px; display: flex; flex-direction: column; gap: 4px; }
@@ -2142,7 +2266,7 @@ button.tb-row { cursor: pointer; }
 .jf-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(clamp(54px, 20cqh, 96px), 1fr)); }
 .jf-tile { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .jf-poster { position: relative; width: 100%; aspect-ratio: 2 / 3; border-radius: 7px; overflow: hidden; display: grid; place-items: center; background: var(--card-hi); border: 1px solid var(--line); }
-.jf-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.jf-poster img { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
 /* without aspect-ratio (Chromium before 88) the poster is as tall as the initials: a spacer in the same grid cell makes it 2:3 */
 @supports not (aspect-ratio: 1) {
   .jf-poster::before { content: ''; grid-area: 1 / 1; padding-bottom: 150%; }
@@ -2151,7 +2275,7 @@ button.tb-row { cursor: pointer; }
 .jf-initials { font-size: 15px; font-weight: 800; color: var(--dim); }
 .jf-bar { flex: 1; min-width: 0; height: 4px; border-radius: 4px; overflow: hidden; background: var(--line); }
 .jf-bar i { display: block; height: 100%; background: var(--cpu); }
-.jf-poster .jf-bar { position: absolute; z-index: 1; inset: auto 0 0 0; border-radius: 0; background: rgba(0, 0, 0, .6); }
+.jf-poster .jf-bar { position: absolute; z-index: 1; top: auto; right: 0; bottom: 0; left: 0; border-radius: 0; background: rgba(0, 0, 0, .6); }
 
 /* ---------- Computer time (widgets/computer-time.js): the total, the top apps as bars and the last 7 days as columns ---------- */
 .w-computer-time { --q: #60a5fa; padding: 9px 12px; display: flex; flex-direction: column; gap: 4px; }
@@ -2251,6 +2375,10 @@ body[data-theme="white"] .cpt-bar { background: var(--line); }
 #apProject { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13px; font-weight: 650; }
 #apCwd { flex: 1 1 0; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; color: var(--muted); font: 11.5px/1.3 "Roboto Mono", monospace; white-space: normal; overflow-wrap: anywhere; }
 #apCwd:empty { display: none; }
+/* a card from Claude Code on another machine */
+.ap-remote[hidden] { display: none; }
+.ap-remote { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 6px;
+  color: #93c5fd; background: rgba(96, 165, 250, .14); border: 1px solid rgba(96, 165, 250, .35); }
 .ap-count:empty { display: none; }
 .ap-count { margin-inline-start: auto; font-size: 12px; padding: 2px 8px; border-radius: 8px; background: rgba(255, 255, 255, .08); }
 .ap-tool { font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
@@ -2697,7 +2825,7 @@ body.controls-left #approval.with-always .ap-btn, body.controls-right #approval.
 /* Note editor (tap a Note widget on the phone) */
 /* at the top of the screen: the on-screen keyboard opens over the bottom, and in the app's full screen Android does not
    make the page shorter for it (#1110) */
-.note-edit { position: fixed; inset: 0; z-index: 9999; background: rgba(0, 0, 0, .55); display: flex; align-items: flex-start; justify-content: center; padding: 16px; }
+.note-edit { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 9999; background: rgba(0, 0, 0, .55); display: flex; align-items: flex-start; justify-content: center; padding: 16px; }
 .note-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; width: min(92vw, 560px); display: flex; flex-direction: column; gap: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
 .note-ta { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; line-height: 1.4; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); resize: vertical; }
 .note-actions { display: flex; gap: 8px; justify-content: flex-end; }
@@ -2761,7 +2889,7 @@ body.controls-left #approval.with-always .ap-btn, body.controls-right #approval.
   .sl-cover::before { content: ''; grid-area: 1 / 1; padding-bottom: 150%; }
   .sl-cover > .sl-initials { grid-area: 1 / 1; }
 }
-.sl-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
+.sl-cover img { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
 .sl-cover.has-art img { opacity: 1; }
 /* your own game's picture is the icon uploaded for its shortcut, rarely a 2:3 cover: shown whole, not cut to the tile */
 .sl-tile.own .sl-cover img { object-fit: contain; padding: 12%; box-sizing: border-box; }
@@ -2793,6 +2921,8 @@ body.controls-left #approval.with-always .ap-btn, body.controls-right #approval.
 @media (prefers-reduced-motion: reduce) { .ly-list { scroll-behavior: auto; } }
 .ly-list::-webkit-scrollbar { display: none; }
 .w-lyrics.timed .ly-list { padding: 40cqh 0; }
+/* Leave room on the expanding side of every row so highlighting never reflows the words. */
+.w-lyrics.timed .ly-line { margin-inline-end: 4%; overflow-wrap: anywhere; }
 .ly-line { font-size: clamp(13px, 9cqh, 26px); font-weight: 700; line-height: 1.35; padding: 3px 0; color: rgba(255, 255, 255, .32); transition: color .35s, transform .35s; transform-origin: left center; }
 [dir="rtl"] .ly-line { transform-origin: right center; }
 .ly-line.past { color: rgba(255, 255, 255, .2); }
@@ -2805,6 +2935,91 @@ body.controls-left #approval.with-always .ap-btn, body.controls-right #approval.
 .w-lyrics:not(.timed):not(.plain) .ly-note { margin: auto; }
 .ly-credit { position: absolute; right: 10px; top: 9px; font-size: 9px; letter-spacing: .1em; color: var(--dim); }
 [dir="rtl"] .ly-credit { right: auto; left: 10px; }
+
+/* games widget: live FPS and play time pushed by the Games Tab collector (see GUIDE) */
+.w-games { padding: 9px 12px; display: flex; flex-direction: column; overflow: hidden; }
+.gm-root { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; font-variant-numeric: tabular-nums; }
+.gm-tabs { display: none; gap: 6px; }
+.gm-tab, .gm-chip, .gm-game-chip, .gm-back { color: inherit; background: #ffffff0d; border: 1px solid #ffffff20; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; touch-action: manipulation; }
+.gm-tab.on, .gm-chip.on, .gm-game-chip.on { border-color: var(--accent); background: #60a5fa25; }
+.gm-picker { display: flex; gap: 6px; flex-wrap: wrap; flex: none; }
+.gm-picker[hidden] { display: none; }
+.gm-body { flex: 1; min-height: 0; display: flex; gap: 14px; }
+.gm-col { min-width: 0; display: flex; flex-direction: column; gap: 5px; min-height: 0; }
+.gm-id { width: 152px; flex: none; }
+.gm-fpscol { flex: 1; min-width: 170px; }
+.gm-totals { width: 196px; flex: none; }
+.gm-sys { width: 172px; flex: none; gap: 10px; overflow-y: auto; scrollbar-width: none; }
+.gm-sys::-webkit-scrollbar { display: none; }
+.gm-lbl { font-size: 10px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+.gm-accent { color: var(--accent); }
+.gm-warn { color: #fbbf24; font-size: 12px; }
+.gm-name { font-size: clamp(14px, 5.5cqh, 20px); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.gm-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.gm-tag { font-size: 10px; padding: 1px 6px; border-radius: 6px; background: #ffffff14; color: var(--muted); }
+.gm-tag-bg { color: #fbbf24; }
+.gm-cover { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: #ffffff10; display: flex; align-items: center; justify-content: center; flex: none; }
+.gm-art { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
+.gm-cover.has-art .gm-art, .gm-thumb .gm-art { opacity: 1; }
+.gm-initials { font-weight: 800; opacity: .45; }
+.gm-timer { font-size: clamp(22px, 8cqh, 34px); font-weight: 700; line-height: 1; }
+.gm-sub { font-size: 12px; color: var(--muted); }
+.gm-sub b { color: var(--text); font-weight: 700; }
+.gm-fpsbox { display: flex; align-items: baseline; gap: 6px; }
+.gm-fps { font-size: clamp(44px, 17cqh, 84px); font-weight: 800; line-height: .95; }
+.gm-fps.good { color: #4ade80; }
+.gm-fps.mid { color: #fbbf24; }
+.gm-fps.bad { color: #f87171; }
+.gm-fps-unit { font-size: 13px; color: var(--muted); font-weight: 700; }
+.gm-ft { margin-inline-start: auto; }
+.gm-kpis { display: flex; gap: 7px; }
+.gm-kpi { flex: 1; background: #ffffff08; border-radius: 8px; padding: 5px 4px; text-align: center; min-width: 0; }
+.gm-kpi-value { font-size: clamp(15px, 6cqh, 22px); font-weight: 800; line-height: 1.1; }
+.gm-kpi-value.good { color: #4ade80; }
+.gm-kpi-value.mid { color: #fbbf24; }
+.gm-kpi-value.bad { color: #f87171; }
+.gm-kpi-label { font-size: 9px; letter-spacing: .06em; color: var(--muted); text-transform: uppercase; }
+.gm-chart { flex: 1; min-height: 52px; display: flex; flex-direction: column; gap: 2px; position: relative; }
+.gm-canvas { flex: 1; width: 100%; min-height: 0; }
+.gm-meter { display: flex; align-items: center; gap: 7px; font-size: 11px; }
+.gm-meter-label { flex: none; width: 42px; color: var(--muted); }
+.gm-meter .track { flex: 1; order: 2; }
+.gm-meter-value { order: 3; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gm-sys-group { display: flex; flex-direction: column; gap: 3px; }
+.gm-totals-head { display: flex; gap: 6px; flex: none; }
+.gm-trows { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 3px; }
+.gm-trows::-webkit-scrollbar { display: none; }
+.gm-trow { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; color: inherit; background: transparent; border: 0; border-radius: 8px; padding: 4px; font: inherit; cursor: pointer; touch-action: manipulation; }
+.gm-trow:active { background: #ffffff10; }
+.gm-thumb { position: relative; width: 36px; height: 36px; border-radius: 7px; overflow: hidden; background: #ffffff10; display: flex; align-items: center; justify-content: center; flex: none; font-size: 12px; }
+.gm-trow-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.gm-trow-name { font-size: 12.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gm-trow-bar { display: block; height: 4px; border-radius: 2px; background: #ffffff12; overflow: hidden; }
+.gm-trow-bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.gm-trow-meta { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
+.gm-trow-time { font-size: 12.5px; font-weight: 700; }
+.gm-trow-avg { font-size: 10.5px; color: var(--muted); }
+.gm-sessions { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.gm-sessions::-webkit-scrollbar { display: none; }
+.gm-session-row { display: flex; gap: 10px; width: 100%; font-size: 12.5px; padding: 3px 4px; border-radius: 6px; background: #ffffff07; }
+.gm-session-when { color: var(--muted); flex: 1; }
+.gm-session-len { font-weight: 700; }
+.gm-session-fps { color: var(--muted); }
+.gm-idle { margin: auto; text-align: center; color: var(--muted); font-size: 13px; }
+.gm-today { font-size: clamp(28px, 10cqh, 44px); font-weight: 800; line-height: 1; }
+.gm-note { margin: auto; max-width: 340px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.gm-note code { color: var(--text); }
+@container (max-height: 150px) { .w-games .gm-chart, .w-games .gm-sys, .w-games .gm-totals { display: none; } }
+@container (max-width: 740px) {
+  .w-games .gm-tabs { display: flex; }
+  .w-games .gm-body { flex-direction: column; overflow-x: hidden; overflow-y: auto; }
+  .w-games .gm-col { width: auto; flex: none; }
+  .w-games .gm-id, .w-games .gm-fpscol, .w-games .gm-totals, .w-games .gm-sys { display: none; }
+  .w-games .gm-root[data-tab="session"] .gm-id, .w-games .gm-root[data-tab="session"] .gm-fpscol { display: flex; }
+  .w-games .gm-root[data-tab="totals"] .gm-totals { display: flex; flex: 1; }
+  .w-games .gm-root[data-tab="pc"] .gm-sys { display: flex; flex: 1; }
+  .w-games .gm-cover { width: 132px; }
+}
 
 /* llama-swap widget: the local LLM router's loaded models, the requests in flight, and usage */
 .w-llama-swap { padding: 10px 12px; display: flex; flex-direction: column; }
@@ -2861,6 +3076,7 @@ body[data-theme="white"] {
   --cpu: #0f7067;
   --gpu: #4a6810;
   --ram: #6740a2;
+  --disk: #475569;
   --net: #825306;
   --up: #245c98;
   --ok: #17613a;
@@ -2876,7 +3092,12 @@ body[data-theme="white"] {
   --cpupower: #4a6810;
   color-scheme: light;
 }
-body[data-theme="white"] :is(#dots.pagebar, #dots.paused, #overview, .ov-tile, #ptitle, #wake .note,
+/* Paper: the White theme's light rules with a warm paper surface and a softer ink (see the quiet themes above) */
+body[data-palette="paper"] { --bg: #f3efe6; --card-rgb: 255, 253, 248; --card-alpha: 1; --card-hi: #ebe6da; --line: rgba(60, 50, 35, 0.22); --text: #26221c; --muted: #5a5349; --dim: #6f675b; --cpu: #0f6b63; --info: #1f5a8f; --up: #1f5a8f; }
+body[data-palette="paper"] * { text-shadow: none !important; }
+/* keys keep their colour as a flat tint, without the gradient the other themes draw */
+body[data-theme="umber"] .key, body[data-theme="slate"] .key, body[data-palette="paper"] .key { background: color-mix(in srgb, var(--k) 16%, var(--bg)); } /* the dark themes' glow on figures would look like a smudge on paper */
+body[data-theme="white"] :is(#dots.pagebar, #dots.paused, .sub-back, #overview, .ov-tile, #ptitle, #wake .note,
   #navCard, #navChip, .toast, .p-sheet, .ap-card, .session-panel, .session-panel-head, .ap-detail, .ap-custom input) {
   background: var(--bg);
 }
@@ -2899,6 +3120,13 @@ body[data-theme="white"] :is(.t-label, .s-label, .m-row span:last-child, .ct-n, 
 }
 .chart-swatch { display: inline-block; width: 28px; height: 8px; margin-inline-end: 4px; vertical-align: middle; }
 body[data-theme="white"] .scrub-tip { background: var(--bg); border-color: var(--line); }
+/* The listening indicator floats over card edges and artwork. Keep its surface opaque. */
+body[data-theme="white"] .pb-listen-sign,
+body.e-ink .pb-listen-sign {
+  background: var(--bg);
+  color: var(--text);
+  border-color: currentColor;
+}
 body[data-theme="white"] .mq-go { color: var(--bg); }
 body[data-theme="white"] :is(.chip, .deck-channel, .deck-button, .deck-hold, .radio-card) {
   background: var(--card-hi);
@@ -2955,6 +3183,8 @@ body[data-theme="white"] :is(.w-batteries, .w-steam, .w-steam-library, .w-ha, .w
   color: var(--muted);
 }
 body[data-theme="white"] :is(.fc-r, .dcf-call.on) { color: var(--info); }
+/* the Remote badge on a white card: the pale blue of the dark themes is too faint there */
+body[data-theme="white"] .ap-remote { color: var(--info); background: rgba(36, 92, 152, .08); border-color: rgba(36, 92, 152, .45); }
 body[data-theme="white"] :is(.ap-btn.always, .dk-btn.go, .w-countdown.past .cd-v, .w-checklist.all .w-sub,
   .gh-pr .ci.SUCCESS, .gh-pr .rv.APPROVED, .q-left, .q-pace.calm) { color: var(--ok); }
 body[data-theme="white"] :is(.gh-pr .ci.FAILURE, .gh-pr .ci.ERROR, .gh-pr .rv.CHANGES_REQUESTED,
@@ -3147,7 +3377,7 @@ body[data-theme="white"] :is(.hm-chip.done b, .hm-column.hm-done .hm-column-name
 .hm-agent .hm-name, .hm-agent .hm-status { width: 100%; }
 
 /* The browser panel's pairing screen (browser.js, #41): over everything until this browser is paired. */
-#browserPair { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg, #06080b); color: var(--text, #e8eaf0); }
+#browserPair { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg, #06080b); color: var(--text, #e8eaf0); }
 #browserPair .bp-card { width: min(420px, 100%); }
 #browserPair h1 { font-size: 22px; margin: 0 0 8px; }
 #browserPair p { line-height: 1.45; margin: 0 0 16px; color: var(--muted, #9aa3b2); }
@@ -3158,3 +3388,40 @@ body[data-theme="white"] :is(.hm-chip.done b, .hm-column.hm-done .hm-column-name
 #browserPair button { margin-top: 8px; font: inherit; font-weight: 600; padding: 12px; border-radius: 10px; border: 0; background: #3b82f6; color: #fff; }
 #browserPair button:disabled { opacity: .6; }
 #browserPair .bp-status { min-height: 1.4em; margin: 4px 0 0; color: #f87171; }
+
+/* WorkBuddy history fold-out in the sessions widget: a compact list of the chats that ended while the user was
+   away. Reuses the .sess row look; the wrappers only add the toggle and a scrollable body. */
+.wb-history { margin-top: 8px; border-top: 1px solid var(--line); }
+.wb-history[hidden] { display: none; }
+.wb-history-toggle, .wb-history-more {
+  display: block; width: 100%; padding: 8px 10px; border: 0; background: transparent;
+  color: var(--muted); font: inherit; font-size: 11px; text-align: left; cursor: pointer; letter-spacing: .02em;
+}
+.wb-history-toggle::after { content: ' ▾'; float: right; }
+.wb-history.open .wb-history-toggle::after { content: ' ▴'; }
+/* The fold shares the widget's height with the live .s-list above it. Cap it and let it scroll so a 20-row
+   page (and its "Load more" button) stays reachable without squeezing the session list to nothing (#1693). */
+.wb-history-body { padding: 0 2px 6px; max-height: 34cqh; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+.wb-history-body[hidden] { display: none; }
+.wb-hist-row { padding: 6px 8px; margin: 3px 0; border-radius: 6px; background: var(--inset, rgba(127,127,127,.08)); }
+.wb-history-more { color: var(--accent, #d97757); text-align: center; }
+
+/* Moving and resizing cards on the phone (card-edit.js). No inset: the panel runs from Chromium 80. */
+body.card-edit .grid > .w { overflow: visible; }
+.ce-cover {
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 5; box-sizing: border-box; touch-action: none; 
+  border: 2px dashed rgb(var(--ambient)); border-radius: inherit; background: rgba(var(--ambient), .1);
+}
+.ce-handle { position: absolute; right: 0; bottom: 0; width: min(48px, 100%); height: min(48px, 100%); touch-action: none; cursor: nwse-resize; }
+.ce-handle::after {
+  content: ""; position: absolute; right: 6px; bottom: 6px; width: 16px; height: 16px;
+  border-right: 4px solid rgb(var(--ambient)); border-bottom: 4px solid rgb(var(--ambient)); border-radius: 0 0 6px 0;
+}
+.ce-ghost { z-index: 4; box-sizing: border-box; pointer-events: none; border: 2px solid rgb(var(--ambient)); border-radius: 12px; background: rgba(var(--ambient), .25); }
+.ce-ghost.bad { border-color: #ef4444; background: rgba(239, 68, 68, .25); }
+#cardEditBar {
+  position: fixed; z-index: 21; top: 8px; left: 50%; transform: translateX(-50%); max-width: 92vw; display: flex; align-items: center; gap: 12px;
+  padding: 6px 8px 6px 14px; border-radius: 999px; pointer-events: none; /* only Done takes touches: the bar floats over the top row of cards */ background: rgba(15, 18, 24, .92); border: 1px solid rgb(var(--ambient)); color: #fff; font-size: 13px;
+}
+#cardEditBar .ce-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cardEditBar .ce-done { pointer-events: auto; flex: none; border: 0; border-radius: 999px; padding: 8px 18px; font: inherit; font-weight: 700; color: #04121a; background: rgb(var(--ambient)); }

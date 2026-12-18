@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace PhoneBox.Agent;
@@ -19,7 +20,9 @@ public sealed record GpuInfo(string Name, double? Util, double? Temp, double? Po
     double? SharedUsed = null, double? SharedTotal = null, double? PowerPct = null, double? FanRpm = null,
     double? TempMax = null, string? Driver = null);
 
-public sealed record DiskInfo(string Name, double UsedGb, double TotalGb);
+/// <summary>IsSystem marks the volume the operating system runs from (only sent when true).</summary>
+public sealed record DiskInfo(string Name, double UsedGb, double TotalGb,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsSystem = false);
 
 public sealed record CpuCoreReading(int Number, double? Temperature, double? ClockMhz, double? Load);
 
@@ -54,8 +57,12 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
 #if WINDOWS
     private volatile string _lhmStatus = "checking";
     public string? LhmStatus => _lhmStatus;
+    private volatile string? _sensorSource;
+    /// <summary>Where the CPU temperature comes from on Windows: "lhm", "afterburner", or null while neither supplies it.</summary>
+    public string? SensorSource => _sensorSource;
 #else
     public string? LhmStatus => null;
+    public string? SensorSource => null;
 #endif
 
     public PcSnapshot? Snapshot() => _snap;
@@ -545,7 +552,8 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
     private static string AcceleratorClass(string block) =>
         Regex.Match(block, "\"IOClass\"\\s*=\\s*\"([^\"]+)\"") is { Success: true } m ? m.Groups[1].Value : "";
 
-    // CPU temperature: Windows from LibreHardwareMonitor's web server, when it is running; Linux from hwmon;
+    // CPU temperature: Windows from LibreHardwareMonitor's web server, when it is running, else from MSI Afterburner
+    // (see CpuSensorSchedule); Linux from hwmon;
     // macOS on Apple silicon from the SMC (CPU and GPU). The same LibreHardwareMonitor answer carries the GPU sensors
     // too (hot spot, board power, fan, clocks).
     private async Task CpuTempLoop(CancellationToken ct)
@@ -563,47 +571,61 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
         return;
 #else
 #pragma warning disable CS0162
-        var failures = 0;
+        var schedule = new CpuSensorSchedule();
         int? previousPort = null;
         while (!ct.IsCancellationRequested)
         {
             var port = config?.Get().LibreHardwareMonitorPort ?? AgentConfig.DefaultLibreHardwareMonitorPort;
             if (previousPort is { } oldPort && oldPort != port)
             {
-                failures = 0;
+                schedule = default;
+                _sensorSource = null;
                 ClearLhmReadings("checking");
             }
             previousPort = port;
-            var delay = TimeSpan.FromSeconds(2);
-            try
+            var wentDown = false;
+            if (schedule.AskLhm(DateTime.UtcNow))
             {
-                using var doc = JsonDocument.Parse(await _http.GetStringAsync(LhmDataUrl(port), ct));
-                if (doc.RootElement.ValueKind != JsonValueKind.Object
-                    || !doc.RootElement.TryGetProperty("Children", out var children) || children.ValueKind != JsonValueKind.Array)
-                    throw new JsonException("LibreHardwareMonitor sensor tree is missing.");
-                _cpuTemp = FindCpuTemp(doc.RootElement);
-                _cpuPower = FindCpuPower(doc.RootElement);
-                var details = FindCpuDetails(doc.RootElement);
-                _cpuCores = details.Cores;
-                _cpuCoreMaxLoad = details.MaxLoad;
-                _cpuCoreVoltage = details.CoreVoltage;
-                _cpuCoresPower = details.CoresPower;
-                failures = 0;
-                _lhmStatus = "connected";
-                try { _lhmGpus = Gpus.ParseLhm(doc.RootElement); }
-                catch (Exception ex)
+                try
                 {
-                    log.LogDebug("lhm gpu: {Msg}", ex.Message);
-                    _lhmGpus = null;
+                    using var doc = JsonDocument.Parse(await _http.GetStringAsync(LhmDataUrl(port), ct));
+                    if (doc.RootElement.ValueKind != JsonValueKind.Object
+                        || !doc.RootElement.TryGetProperty("Children", out var children) || children.ValueKind != JsonValueKind.Array)
+                        throw new JsonException("LibreHardwareMonitor sensor tree is missing.");
+                    _cpuTemp = FindCpuTemp(doc.RootElement);
+                    _cpuPower = FindCpuPower(doc.RootElement);
+                    var details = FindCpuDetails(doc.RootElement);
+                    _cpuCores = details.Cores;
+                    _cpuCoreMaxLoad = details.MaxLoad;
+                    _cpuCoreVoltage = details.CoreVoltage;
+                    _cpuCoresPower = details.CoresPower;
+                    schedule.LhmAnswered();
+                    _lhmStatus = "connected";
+                    _sensorSource = "lhm";
+                    try { _lhmGpus = Gpus.ParseLhm(doc.RootElement); }
+                    catch (Exception ex)
+                    {
+                        log.LogDebug("lhm gpu: {Msg}", ex.Message);
+                        _lhmGpus = null;
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch
+                {
+                    wentDown = schedule.LhmFailed(DateTime.UtcNow);
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-            catch
+            var afterburnerRead = false;
+            if (schedule.LhmDown)
             {
-                (var clear, delay) = LhmFailed(ref failures);
-                if (clear) ClearLhmReadings("unavailable");
+                // read before LibreHardwareMonitor's readings go, so the values pass straight from one to the other
+                var (temp, power) = AfterburnerSensors.Read();
+                afterburnerRead = temp is not null || power is not null;
+                if (wentDown) ClearLhmReadings("unavailable", temp, power);
+                else (_cpuTemp, _cpuPower) = (temp, power);
+                _sensorSource = afterburnerRead ? "afterburner" : null;
             }
-            await Task.Delay(delay, ct);
+            await Task.Delay(schedule.Delay(DateTime.UtcNow, afterburnerRead), ct);
         }
 #endif
     }
@@ -611,10 +633,11 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
     internal static string LhmDataUrl(int port) => $"http://127.0.0.1:{port}/data.json";
 
 #if WINDOWS
-    private void ClearLhmReadings(string status)
+    /// <summary>Drops LibreHardwareMonitor's readings; the CPU temperature and power become the given ones.</summary>
+    private void ClearLhmReadings(string status, double? cpuTemp = null, double? cpuPower = null)
     {
-        _cpuTemp = null;
-        _cpuPower = null;
+        _cpuTemp = cpuTemp;
+        _cpuPower = cpuPower;
         _cpuCores = null;
         _cpuCoreMaxLoad = null;
         _cpuCoreVoltage = null;
@@ -920,8 +943,10 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
         // each volume is read once; one that fails is left out before the de-duplication, so it cannot hide a healthy one
         var read = drives.Select(ReadVolume).Where(v => v is not null).Select(v => v!.Value);
         if (!OperatingSystem.IsWindows()) read = read.DistinctBy(v => (v.Total, v.Free / (1L << 30)));
+        var systemRoot = SystemRoot();
         return read
-            .Select(v => new DiskInfo(DiskLabel(v.Name), Math.Round((v.Total - v.Free) / Gb), Math.Round(v.Total / Gb)))
+            .Select(v => new DiskInfo(DiskLabel(v.Name), Math.Round((v.Total - v.Free) / Gb), Math.Round(v.Total / Gb),
+                IsSystemVolume(v.Name, systemRoot)))
             .Take(MaxDisks)
             .ToList();
     }
@@ -952,6 +977,22 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
     private const int MaxDisks = 26;
 
     private static long SafeSize(DriveInfo d) { try { return d.TotalSize; } catch { return 0; } }
+
+    /// <summary>Where the operating system runs from: Windows' own drive (not always C:), "/" elsewhere.</summary>
+    private static string SystemRoot()
+    {
+        if (!OperatingSystem.IsWindows()) return "/";
+        try { return Path.GetPathRoot(Environment.SystemDirectory) ?? ""; }
+        catch { return ""; }
+    }
+
+    /// <summary>Whether a volume's root (C:\, /) is the system root, so the panel's Drive option can default to it.</summary>
+    internal static bool IsSystemVolume(string root, string systemRoot)
+    {
+        if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(systemRoot)) return false;
+        if (systemRoot == "/") return root == "/";
+        return string.Equals(root.TrimEnd('\\', '/'), systemRoot.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string DiskLabel(string name) =>
         OperatingSystem.IsWindows() ? name.TrimEnd('\\') : name == "/" ? "/" : Path.GetFileName(name.TrimEnd('/'));
