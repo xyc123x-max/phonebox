@@ -136,6 +136,12 @@ public sealed class AgentConfig
     public DshConfig Dsh { get; set; } = new();
     public List<PageConfig> Pages { get; set; } = [];
     public List<Shortcut> Shortcuts { get; set; } = [];
+    /// <summary>
+    /// Keys the computer presses whenever the phone's heart is tapped. A player whose own "like" is a system-wide
+    /// hotkey — QQ Music's ctrl+alt+num1 — gets the song into its liked list that way, which no media session can
+    /// ask for; empty keeps the heart to PhoneBox's own list (see <see cref="MediaFavorites"/>).
+    /// </summary>
+    public string? FavoriteKeys { get; set; }
     public List<RuleConfig> Rules { get; set; } = [];
     public ChargeConfig Charge { get; set; } = new();
     /// <summary>Per-phone settings when several phones use this agent: name, pages, home page, and screen-protection overrides.</summary>

@@ -12,6 +12,8 @@ namespace PhoneBox.Agent;
 public sealed class MediaMonitor : BackgroundService
 {
     private readonly ILogger<MediaMonitor> log;
+    /// <summary>The songs hearted on the phone; null in tests that build the monitor for its readings only.</summary>
+    private readonly MediaFavorites? favorites;
     private readonly ConfigStore? _config;
     private readonly MacMediaStream _macMedia;
     internal const int MaxArtBytes = 5 * 1024 * 1024;
@@ -113,12 +115,13 @@ public sealed class MediaMonitor : BackgroundService
     private long _followWokeAt;
     private volatile bool _disposed;
 
-    public MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config = null) : this(log, null, config) { }
+    public MediaMonitor(ILogger<MediaMonitor> log, ConfigStore? config = null, MediaFavorites? favorites = null) : this(log, null, config, favorites) { }
 
-    internal MediaMonitor(ILogger<MediaMonitor> log, MacMediaStream? macMedia, ConfigStore? config = null)
+    internal MediaMonitor(ILogger<MediaMonitor> log, MacMediaStream? macMedia, ConfigStore? config = null, MediaFavorites? favorites = null)
     {
         this.log = log;
         _config = config;
+        this.favorites = favorites;
         LocalArtWanted = () => LocalArtWantedBy(_config?.Get());
         _macMedia = macMedia ?? new MacMediaStream(log);
         _macMedia.Updated += Wake;
@@ -132,7 +135,7 @@ public sealed class MediaMonitor : BackgroundService
     /// so a panel on screen does not keep the reader at ActivePoll by itself. A widget that shows the media asks
     /// through Snapshot (GET /api/media) while it is on screen (#523).
     /// </summary>
-    public MediaSnapshot? Peek() => Reading();
+    public MediaSnapshot? Peek() => Hearted(Reading());
 
     public MediaSnapshot? Snapshot()
     {
@@ -140,7 +143,7 @@ public sealed class MediaMonitor : BackgroundService
         var wasIdle = IsIdle(Interlocked.Exchange(ref _lastRequest, now), now);
         FollowWatch()?.Ask(); // first: the reading it wakes then knows a follower reports changes
         if (wasIdle) Wake();
-        return Reading();
+        return Hearted(Reading());
     }
 
     // while a follower runs, the reading can be up to IdlePoll old; carried forward also once it stopped or ended, until
@@ -161,6 +164,27 @@ public sealed class MediaMonitor : BackgroundService
         var pos = s.PosMs + (long)(ageMs * MediaTimeline.NormalizePlaybackRate(s.PlaybackRate));
         return s with { PosMs = Math.Min(pos, s.DurMs), SampledAt = now };
     }
+
+    /// <summary>Flips the heart of the song that plays; the panel reads the new state from the next snapshot.</summary>
+    public bool ToggleLike()
+    {
+        if (favorites is null || _snap is not { } s || string.IsNullOrWhiteSpace(s.Title)) return false;
+        if (!favorites.Toggle(s.App, s.Title, s.Artist, s.Album)) return false;
+        // a player whose "like" is a hotkey (QQ Music's ctrl+alt+num1) is told too, like the Windows monitor
+        PressFavoriteKeys();
+        return true;
+    }
+
+    private void PressFavoriteKeys()
+    {
+        if (_config?.Get().FavoriteKeys is not { Length: > 0 } spec) return;
+        try { KeySender.SendKeys(spec); }
+        catch (Exception ex) { log.LogWarning(ex, "could not press the favorite keys \"{Spec}\"", spec); }
+    }
+
+    /// <summary>Whether this song is on the agent's own heart list (no player offers a like command).</summary>
+    private MediaSnapshot? Hearted(MediaSnapshot? snap) =>
+        snap is { } s && favorites is { } list ? s with { Liked = list.IsLiked(s.App, s.Title, s.Artist) } : snap;
 
     internal static bool IsIdle(long lastRequest, long now) => now - lastRequest >= WantedForMs;
     internal static bool IsStale(long lastReading, long now) => now - lastReading > FreshForMs;
@@ -1270,6 +1294,7 @@ public sealed class MediaMonitor : BackgroundService
 
     public async Task<bool> Control(string action, long? ms)
     {
+        if (action is "like") return ToggleLike(); // the heart is PhoneBox's own: no player is involved
         await RefreshIfIdle(); // which player to ask comes from the last reading
         bool ok;
         if (OperatingSystem.IsMacOS())

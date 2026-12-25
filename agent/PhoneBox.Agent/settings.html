@@ -960,6 +960,13 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
       </div>
 
       <div class="card" data-area="data">
+        <h3 data-i18n="s.heart.title">Now playing heart</h3>
+        <div class="field"><label data-i18n="s.heart.keys">Combo pressed on the computer when the phone's heart is tapped (empty = PhoneBox's own list only)</label>
+          <input type="text" data-bind="favoriteKeys" placeholder="ctrl+alt+num1" spellcheck="false" autocomplete="off"></div>
+        <span class="hint" data-i18n="s.heart.hint">QQ Music's "like" is a system-wide hotkey, so ctrl+alt+num1 also puts the song into its own liked list; the heart itself stays PhoneBox's list.</span>
+      </div>
+
+      <div class="card" data-area="data">
         <h3 data-i18n="s.stocks.title">Stock watchlist</h3>
         <div class="field"><label for="stockSymbols" data-i18n="s.stocks.symbols">Symbols (one per line, up to 20)</label>
           <textarea id="stockSymbols" data-bind="stocks" data-type="stock-symbols" rows="3" spellcheck="false" placeholder="sh000001&#10;hk00700&#10;usaapl"></textarea>
@@ -2888,25 +2895,27 @@ function uprightSpot(page, ww, hh, minW, minH, at = (o) => gridLib.uprightPlace(
   const cols = EDITOR_SCREENS.upright.cols, rows = EDITOR_SCREENS.upright.rows, size = gridLib.portraitSize({ w: ww, h: hh }, cols);
   return freeSpot(page, size.w, size.h, minW, minH, cols, rows, at);
 }
-/** Add to landscape, then to a custom upright layout if it has room. Automatic upright packs it itself.
- *  Editing a custom upright layout, a widget that fits there but not in landscape goes in upright only (#1939). */
+/** The first free place on a landscape screen, the rows a phone can show before the tablet's extra ones. */
+function landscapeSpot(page, ww, hh, minW, minH) {
+  const at = gridLib.landscapePlace, cols = catalog.cols || 12;
+  return freeSpot(page, ww, hh, minW, minH, cols, catalog.rows || 6, at)
+    || (tabletRowsOn() ? freeSpot(page, ww, hh, minW, minH, cols, catalog.maxRows || 18, at) : null);
+}
+/**
+ * Where a new widget goes. Upright, the screen shows the page's own layout when it has one, and the phone shows that
+ * layout when it is held upright: the widget is placed there first, shrinking to its minimum, and gets landscape
+ * coordinates after — or none when a landscape screen has no room, so it is never added in a place the screen being
+ * edited cannot show. Without a layout of its own the panel packs the landscape grid, so that grid decides.
+ */
 function newWidgetSpot(page, ww, hh, minW, minH) {
-  let spot;
-  if (!uprightOn()) spot = freeSpot(page, ww, hh, minW, minH);
-  else {
-    const landscape = gridLib.landscapePlace, cols = catalog.cols || 12;
-    // Prefer the landscape rows a phone can show before trying extra tablet rows.
-    spot = freeSpot(page, ww, hh, minW, minH, cols, catalog.rows || 6, landscape)
-      || (tabletRowsOn() ? freeSpot(page, ww, hh, minW, minH, cols, catalog.maxRows || 18, landscape) : null);
-  }
-  if (!ownUpright(page)) return spot;
+  if (!uprightOn()) return freeSpot(page, ww, hh, minW, minH);
+  if (!ownUpright(page)) return landscapeSpot(page, ww, hh, minW, minH);
   const upright = uprightSpot(page, ww, hh, minW, minH);
-  if (spot) {
-    if (upright) spot.upright = upright;
-    return spot;
-  }
-  // Left off landscape; the landscape editor lists it to place once there is room.
-  return uprightOn() && upright ? { x: 0, y: 0, w: ww, h: hh, landscapeHidden: true, upright } : null;
+  if (!upright) return null;
+  const spot = landscapeSpot(page, ww, hh, minW, minH);
+  if (spot) { spot.upright = upright; return spot; }
+  // A landscape screen has no room for it: the widget lives on the upright layout only, as "left off landscape".
+  return { x: 0, y: 0, w: Math.min(ww, catalog.cols || 12), h: Math.min(hh, catalog.rows || 6), landscapeHidden: true, upright };
 }
 
 // Widgets that arrive through Apply JSON or an imported page file can lack a grid position. Without one a drag
@@ -3417,7 +3426,7 @@ function renderCanvas(plan = null) {
       const spot = upright
         ? uprightSpot(p, w.w, w.h, d.minW, d.minH, start ? (o) => start.get(o) || null : undefined)
         : freeSpot(p, w.w, w.h, d.minW, d.minH);
-      if (!spot) { toast(t('s.js.noFreeSpace'), true); return; }
+      if (!spot) { toast(t('s.js.noFreeSpace') + ` (${d.minW}×${d.minH})`, true); return; }
       if (start) applyUpright(p, start);
       if (upright) w.upright = spot;
       else { Object.assign(w, spot); delete w.landscapeHidden; }
